@@ -1,0 +1,815 @@
+import AppKit
+import CoreGraphics
+import DeskCore
+import ServiceManagement
+import SwiftUI
+
+enum Panel: String {
+  case today = "Today"
+  case setup = "Set up updownup"
+  case diagnostics = "Diagnostics"
+  case calibration = "Calibration"
+  case history = "History"
+  case settings = "Settings"
+}
+func clockText(_ value: Double, padMinutes: Bool = false) -> String {
+  let s = Int(max(0, value))
+  return s >= 3600
+    ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+    : String(format: padMinutes ? "%02d:%02d" : "%d:%02d", s / 60, s % 60)
+}
+final class Tracker: ObservableObject {
+  @Published var panel = Panel.today
+  private(set) var needsSetup = false
+  @Published var settings = Preferences() {
+    didSet {
+      if !settings.notifications { menuBreak = nil }
+      persistSettings()
+    }
+  }
+  @Published var note = ""
+  struct MenuBreak {
+    let position: Position
+    let expires: Double
+
+    var title: String {
+      switch position {
+      case .sitting: return "↑  Stand break"
+      case .standing: return "↓  Sit break"
+      default: return "◇  Move break"
+      }
+    }
+  }
+  @Published private(set) var menuBreak: MenuBreak?
+  @Published var notice = "" {
+    didSet { menuBreak = nil }
+  }
+  @Published var loginStatus = ""
+  @Published var label = DeskCore.Label.other
+  @Published var scenario = "Normal input"
+  var state = DeskStateManager(), reminder = ReminderEngine()
+  var processor = SignalProcessor(), detector = TransitionDetector()
+  var source = Source.hardware, origin = Origin.hardware,
+    status = "Connecting to the motion sensors"
+  var activity = Activity.active, online = false, events: [Detection] = [],
+    chart: [FeatureFrame] = [], rate = 0.0
+  private(set) var pausedForInput = false
+  @Published var evaluationMode = false
+  var markedStart: Double?, markedStop: Double?
+  var trialDirectory: URL?
+  var raw: [Sample]?, recordingLabel = DeskCore.Label.other
+  var calibrationClips: [Signature] = [], calibrating = false, calCapture: [Sample]?, calNote = "",
+    calRun = ""
+  @Published private(set) var travelHint: Position?
+  var displayedPosition: Position { travelHint ?? state.position }
+  var positionTitle: String {
+    switch displayedPosition {
+    case .movingUp: return "Rising"
+    case .movingDown: return "Lowering"
+    default: return displayedPosition.rawValue
+    }
+  }
+  var upwardPreview: Bool? {
+    switch displayedPosition {
+    case .movingUp: return true
+    case .movingDown: return false
+    default: return nil
+    }
+  }
+  @Published private(set) var flight: DeskFlight?
+  var onTick: (() -> Void)?
+  var displaySignals = false
+  let store: SessionStore
+  private lazy var demoProfile = try? CalibrationEngine.demoProfile()
+  private var liveProfile: Profile?, liveArchive = Archive(),
+    storageReady = false
+  private var sensor: SensorProvider?, generation = 0, tickTimer: Timer?
+  private var lastDate = Date(), lastTick = ProcessInfo.processInfo.systemUptime,
+    lastDelivery = 0.0, lastFlush = 0.0, lastPaint = 0.0
+  private var sleeping = false, locked = false, reconnect = false
+  private var lastSampleTime: Double?, rateStart = 0.0, rateCount = 0, chartStamp = 0.0
+  private var subscriptions: [(NotificationCenter, NSObjectProtocol)] = []
+  private let makeHardware: () -> SensorProvider
+  private let isTest: Bool
+  init(directory: URL, testing: Bool = false, makeHardware: @escaping () -> SensorProvider = {
+    let helper = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("desk-sensor")
+    return HardwareProvider(helper: helper)
+  }) {
+    self.makeHardware = makeHardware
+    store = SessionStore(directory: directory)
+    isTest = testing
+    do {
+      liveArchive = try store.read(Archive.self, "history.json") ?? Archive()
+      let savedSettings = try store.read(Preferences.self, "settings.json")
+      settings = (savedSettings ?? Preferences()).withinControlRanges()
+      if let p = try store.read(Profile.self, "profile.json"), p.origin == .hardware,
+        p.validForLiveDirection || p.wellFormed
+      {
+        liveProfile = p
+      }
+      needsSetup = !(settings.finishedSetup ?? (savedSettings != nil || liveProfile != nil || liveArchive.lastConfirmed != nil))
+      storageReady = true
+    } catch {
+      note =
+        "Local data could not be read. Writes paused to preserve the files. "
+        + error.localizedDescription
+    }
+    state = DeskStateManager(archive: liveArchive, restorePosition: true)
+
+  }
+  @Published private(set) var accessories: [DeskAccessory] = []
+  var isAway: Bool { pausedForInput || awayFromDesk }
+  var trackingPaused: Bool { settings.trackingPaused == true }
+  var canSetPosition: Bool { !trackingPaused && !awayFromDesk && !calibrating }
+  var menuState: String { trackingPaused ? "Paused" : isAway ? "Away" : positionTitle }
+  @Published private(set) var settling: SettlingPose?
+  private(set) var interruptedSettle: SettlingPose?
+  private var settleBegan: Double?
+  private var settleStanding = false
+  private(set) var restTick: Int?
+  @Published private(set) var wakeFrame: Int?
+  private(set) var wakeBegan: Double?
+  private var previouslyAway = false
+  @Published private(set) var standingLeg: StandingLeg?
+  private(set) var standingStop = 0.0
+
+  private func updateStandingWalk(at time: Double) {
+    let stable = state.stable == .standing && upwardPreview == nil
+    let inFlight = flight.map { $0.expected != nil || time < $0.began + $0.span } ?? false
+    if stable && !inFlight && !isAway && !sleeping && !locked && !trackingPaused &&
+        activity == .active && wakeFrame == nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      if let leg = standingLeg, time < leg.end { return }
+      var random = SystemRandomNumberGenerator()
+      standingLeg = StandingLeg(from: standingLeg?.to ?? standingStop, at: time, using: &random)
+    } else if let leg = standingLeg {
+      standingStop = leg.frame(at: time).offset
+      standingLeg = nil
+    } else if !stable && !inFlight {
+      standingStop = 0
+    }
+  }
+
+  private func updateRestAnimation(at time: Double) {
+    let away = isAway
+    if sleeping || locked || trackingPaused {
+      settleBegan = nil
+      wakeBegan = nil
+    } else if away && !previouslyAway {
+      settleStanding = state.stable == .standing
+      let gaitTick = wakeBegan.map { (restTick ?? 0) + Int(max(0, time - $0 - WakePose.duration) * 5) } ?? Int(time * 5)
+      restTick = settleStanding ? nil : gaitTick
+      interruptedSettle = nil
+      settleBegan = time
+      wakeBegan = nil
+    } else if !away && previouslyAway {
+      interruptedSettle = settleBegan.flatMap { SettlingPose.frame(elapsed: time - $0) }
+        .flatMap { $0 < 10 ? SettlingPose(index: $0, standing: settleStanding) : nil }
+      settleBegan = nil
+      wakeBegan = time
+    }
+    let next = settleBegan.flatMap { SettlingPose.frame(elapsed: time - $0) }
+      .map { SettlingPose(index: $0, standing: settleStanding) }
+    if settling != next { settling = next }
+    previouslyAway = away
+    let frame = wakeBegan.flatMap { WakePose.frame(elapsed: time - $0) }
+    if frame != wakeFrame { wakeFrame = frame }
+    updateStandingWalk(at: time)
+  }
+
+  private var accessoryMonitor: DeskAccessories?
+  var awayFromDesk: Bool {
+    let selected = settings.selectedDeskDevices
+    guard source == .hardware && !selected.isEmpty else { return false }
+    return !selected.contains { saved in accessories.contains { $0.id == saved.id } }
+  }
+
+  func selectDeskDevices(_ devices: [DeskAccessory]) {
+    let wasAway = awayFromDesk
+    settings.selectedDeskDevices = devices
+    applyDeskConnection(wasAway: wasAway)
+  }
+  func updateDeskAccessories(_ devices: [DeskAccessory]) {
+    guard devices != accessories else { return }
+    let wasAway = awayFromDesk
+    accessories = devices
+    applyDeskConnection(wasAway: wasAway)
+  }
+  private func applyDeskConnection(wasAway: Bool) {
+    guard sensor != nil, wasAway != awayFromDesk else { return }
+    if trackingPaused {
+      updateRestAnimation(at: ProcessInfo.processInfo.systemUptime)
+      onTick?()
+      return
+    }
+    if awayFromDesk {
+      generation += 1
+      sensor?.stop()
+      lost("Desk accessory disconnected")
+      saveHistory()
+    } else if !sleeping && !locked {
+      live()
+    }
+    updateRestAnimation(at: ProcessInfo.processInfo.systemUptime)
+    onTick?()
+  }
+  var remaining: Double {
+    reminder.remaining(position: state.stable, elapsed: state.elapsed, settings: settings)
+  }
+  func averageTravel(rising: Bool) -> Double? {
+    guard let profile = detector.profile else { return nil }
+    let seeds = rising ? profile.up : profile.down
+    var total = seeds.reduce(0.0) { $0 + $1.duration }
+    var count = seeds.count
+    if source == .hardware, let times = state.archive.durations, times.profileDate == profile.created {
+      let live = rising ? times.up : times.down
+      total += live.seconds
+      count += live.count
+    }
+    return count > 0 && total > 0 ? total / Double(count) : nil
+  }
+  private(set) var replayStart: Double?
+  var sourceTitle: String { source == .replay ? "Replay · \(origin.rawValue)" : source.rawValue }
+  var profileTitle: String {
+    if detector.profile?.directionOnly == true { return "Direction tracking" }
+    if detector.profile?.replayOnly == true { return "Replay-only reference" }
+    return detector.profile == nil ? "Calibration needed" : "Profile ready"
+  }
+  var recordings: URL { store.directory.appendingPathComponent("Recordings") }
+  func start(demo: Bool = false) {
+    listen()
+    if !isTest {
+      accessoryMonitor = DeskAccessories { [weak self] in self?.updateDeskAccessories($0) }
+      accessoryMonitor?.start()
+    }
+    locked =
+      (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool
+      ?? false
+    if demo { switchSource(TimedProvider(), origin: .synthetic) } else { live() }
+    updateRestAnimation(at: ProcessInfo.processInfo.systemUptime)
+    // Sample within each displayed second so callback jitter cannot cross two boundaries.
+    let t = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.tick() }
+    t.tolerance = 0.02
+    RunLoop.main.add(t, forMode: .common)
+    tickTimer = t
+  }
+  private func listen() {
+    func add(_ center: NotificationCenter, _ name: Notification.Name, _ f: @escaping () -> Void) {
+      let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in f() }
+      subscriptions.append((center, token))
+    }
+    let ws = NSWorkspace.shared.notificationCenter
+    let dist = DistributedNotificationCenter.default()
+    add(ws, NSWorkspace.willSleepNotification) { [weak self] in self?.suspend(sleep: true) }
+    add(ws, NSWorkspace.didWakeNotification) { [weak self] in self?.resume(sleep: true) }
+    add(ws, NSWorkspace.sessionDidResignActiveNotification) { [weak self] in
+      self?.suspend(sleep: false)
+    }
+    add(ws, NSWorkspace.sessionDidBecomeActiveNotification) { [weak self] in
+      self?.resume(sleep: false)
+    }
+    add(dist, .init("com.apple.screenIsLocked")) { [weak self] in self?.suspend(sleep: false) }
+    add(dist, .init("com.apple.screenIsUnlocked")) { [weak self] in self?.resume(sleep: false) }
+  }
+  private func suspend(sleep: Bool) {
+    tick()
+    if sleep { sleeping = true } else { locked = true }
+    if source == .hardware && !reconnect && !trackingPaused {
+      generation += 1
+      sensor?.stop()
+      reconnect = true
+      lost("Monitoring paused")
+      saveHistory()
+    }
+    tick()
+  }
+  private func resume(sleep: Bool) {
+    if sleep { sleeping = false } else { locked = false }
+    lastDate = Date()
+    lastTick = ProcessInfo.processInfo.systemUptime
+    if !locked && !sleeping && reconnect && !trackingPaused {
+      reconnect = false
+      live()
+    }
+    tick()
+  }
+  func live() {
+    switchSource(makeHardware(), origin: .hardware)
+  }
+  func demo() { switchSource(TimedProvider(), origin: .synthetic) }
+  func replay() {
+    let open = NSOpenPanel()
+    open.allowedContentTypes = [.commaSeparatedText]
+    open.allowsMultipleSelection = false
+    open.begin { [weak self] response in
+      guard response == .OK, let file = open.url else { return }
+      self?.replay(file)
+    }
+  }
+  func replay(_ file: URL) {
+    replayLoad?.cancel()
+    note = "Opening recording…"
+    let loader = Task.detached(priority: .userInitiated) { () throws -> ([Sample], Profile?) in
+      let samples = try CSV.load(file)
+      let referenceURL = file.deletingLastPathComponent().appendingPathComponent("replay-profile.json")
+      guard FileManager.default.fileExists(atPath: referenceURL.path) else { return (samples, nil) }
+      let folder = file.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+      guard referenceURL.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL.path == folder.path else {
+        throw Failure("Keep the replay reference beside the recording.")
+      }
+      let profile = try RecordingInput.json(Profile.self, at: referenceURL)
+      guard profile.validForReplay, profile.origin == samples[0].origin else {
+        throw Failure("Invalid replay reference for this recording.")
+      }
+      return (samples, profile)
+    }
+    replayLoad = loader
+    Task { @MainActor [weak self] in
+      let result = await loader.result
+      guard !loader.isCancelled, let self else { return }
+      replayLoad = nil
+      do {
+        let (samples, reference) = try result.get()
+        note = ""
+        switchSource(TimedProvider(recording: samples), origin: samples[0].origin, replayReference: reference)
+      } catch { note = error.localizedDescription }
+    }
+  }
+
+  private var replayLoad: Task<([Sample], Profile?), Error>?
+  private func cancelImport() {
+    guard let replayLoad else { return }
+    replayLoad.cancel()
+    self.replayLoad = nil
+    note = ""
+  }
+  private func switchSource(_ next: SensorProvider, origin: Origin, replayReference: Profile? = nil)
+  {
+    cancelImport()
+    if raw != nil { finishRecording() }
+    if source == .hardware {
+      liveArchive = state.archive
+      saveHistory()
+    }
+    generation += 1
+    sensor?.stop()
+    cancelCalibration()
+    processor = SignalProcessor()
+    travelHint = nil
+    flight = nil
+    source = next.source
+    self.origin = origin
+    sensor = next
+    let reference = source == .replay ? replayReference : nil
+    detector = TransitionDetector(
+      profile: reference ?? (origin == .hardware ? liveProfile : demoProfile))
+    state = DeskStateManager(archive: source == .hardware ? liveArchive : Archive(),
+                             restorePosition: source == .hardware)
+    reminder.reset()
+    notice = ""
+    chart = []
+    replayStart = nil
+    events = []
+    online = false
+    rate = 0
+    chartStamp = 0
+    lastSampleTime = nil
+    rateCount = 0
+    lastDate = Date()
+    lastTick = ProcessInfo.processInfo.systemUptime
+    startCurrentSensor()
+  }
+
+  private func startCurrentSensor() {
+    guard let sensor else { return }
+    if trackingPaused {
+      status = "Tracking paused"
+      objectWillChange.send()
+      return
+    }
+    status = "Waiting for samples"
+    if source == .hardware && (sleeping || locked) {
+      reconnect = true
+      status = "Monitoring paused"
+      objectWillChange.send()
+      return
+    }
+    if awayFromDesk {
+      status = "Desk accessory disconnected"
+      objectWillChange.send()
+      return
+    }
+    let activeGeneration = generation
+    sensor.start(
+      batch: { [weak self] frames in
+        guard let self, self.generation == activeGeneration else { return }
+        self.receive(frames)
+      },
+      ended: { [weak self] message in
+        guard let self, self.generation == activeGeneration else { return }
+        self.lost(message)
+      })
+    objectWillChange.send()
+  }
+  func toggleTracking() {
+    let pause = !trackingPaused
+    if pause {
+      tick()
+      cancelImport()
+      if raw != nil { finishRecording() }
+      if calibrating { cancelCalibration(keepPosition: true) }
+      generation += 1
+      sensor?.stop()
+      detector.reset()
+      processor = SignalProcessor()
+      chart = []
+      chartStamp = -.infinity
+      travelHint = nil
+      flight = nil
+      state.moving = nil
+      online = false
+      lastSampleTime = nil
+      rateCount = 0
+      rate = 0
+      notice = ""
+      status = "Tracking paused"
+      saveHistory()
+    }
+    settings.trackingPaused = pause
+    lastDate = Date()
+    lastTick = ProcessInfo.processInfo.systemUptime
+    if !pause {
+      reconnect = false
+      startCurrentSensor()
+    }
+    updateRestAnimation(at: lastTick)
+    onTick?()
+  }
+
+  private func lost(_ reason: String) {
+    online = false
+    status = reason
+    invalidate(keepPosition: source == .hardware)
+    rate = 0
+    if raw != nil { finishRecording() }
+    if calibrating {
+      cancelCalibration(keepPosition: source == .hardware)
+      calNote = "Capture interrupted. Start calibration again."
+    }
+    objectWillChange.send()
+  }
+  private func invalidate(keepPosition: Bool = false) {
+    chart.removeAll(keepingCapacity: true)
+    chartStamp = -.infinity
+    processor = SignalProcessor()
+    detector.reset()
+    travelHint = nil
+    flight = nil
+    lastSampleTime = nil
+    rateCount = 0
+    reminder.reset()
+    if keepPosition { state.restartSession() } else { state.set(.unknown) }
+    notice = ""
+  }
+  private func receive(_ frames: [Sample]) {
+    guard !frames.isEmpty else { return }
+    if source == .replay && replayStart == nil { replayStart = frames[0].time }
+    online = true
+    status = "Receiving samples"
+    lastDelivery = ProcessInfo.processInfo.systemUptime
+    detector.sensitivity = settings.sensitivity
+    for sample in frames {
+      if let t = lastSampleTime, sample.time - t > 0.20 || sample.time <= t {
+        invalidate(keepPosition: source == .hardware)
+        if calibrating {
+          cancelCalibration(keepPosition: source == .hardware)
+          calNote = "The sensor stream skipped samples. Restart calibration."
+        }
+      }
+      lastSampleTime = sample.time
+      if rateCount == 0 { rateStart = sample.time }
+      rateCount += 1
+      if sample.time - rateStart >= 1 {
+        rate = Double(rateCount - 1) / (sample.time - rateStart)
+        rateCount = 0
+      }
+      if raw != nil {
+        var s = sample
+        s.label = recordingLabel
+        raw?.append(s)
+        if (raw?.count ?? 0) >= 100000 { finishRecording() }
+      }
+      if calCapture != nil {
+        calCapture?.append(sample)
+        if sample.time - (calCapture?.first?.time ?? sample.time) > 65 {
+          calCapture = nil
+          calNote = "Capture exceeded 65 seconds. Retry this trip."
+        }
+      }
+      guard let f = processor.process(sample) else { continue }
+      if sample.time - chartStamp >= 0.025 {
+        chart.append(f)
+        chartStamp = sample.time
+        // Diagnostics only reads the latest half-second at up to 40 Hz.
+        if chart.count > 32 { chart.removeFirst(chart.count - 32) }
+      }
+      let previousDisplay = displayedPosition
+      let sampleUptime = lastDelivery - (frames[frames.count - 1].time - sample.time)
+      if let e = detector.consume(f) {
+        events.insert(e, at: 0)
+        if events.count > 25 { events.removeLast() }
+        if !calibrating, let profile = detector.profile {
+          let previous = state.stable
+          let beganSession = state.apply(e, directionOnly: detector.profile?.directionOnly == true)
+          if beganSession && source == .hardware { state.recordTravel(e, profile: profile) }
+          if previous != state.stable {
+            updateFlight(from: previous, detected: true, time: sampleUptime)
+          } else if flight?.expected != nil {
+            flight = nil
+          }
+          if beganSession || previous != state.stable {
+            reminder.reset()
+            notice = ""
+          }
+          saveHistory()
+        }
+      }
+      if detector.profile?.directionOnly == true {
+        // Direction evidence is provisional until braking. Accounting uses the stable session.
+        let current: Position? = calibrating ? nil : detector.movementHint.map { $0 == .up ? .movingUp : .movingDown }
+        if current != travelHint {
+          travelHint = current
+        }
+      } else if !calibrating && detector.isMoving && state.moving == nil, let hint = detector.movementHint {
+        state.moving = hint == .up ? .movingUp : .movingDown
+      }
+      if let rising = upwardPreview, !calibrating {
+        if (flight?.expected == nil || flight?.rising != rising),
+           let onset = detector.movementStart, let mean = averageTravel(rising: rising) {
+          flight = DeskFlight(rising: rising, began: sampleUptime - max(0, sample.time - onset), expected: mean)
+        }
+      } else if flight?.expected != nil {
+        flight = nil
+      }
+      if previousDisplay != displayedPosition {
+        if upwardPreview != nil { menuBreak = nil }
+        objectWillChange.send()
+        onTick?()
+      }
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    if displaySignals && [.diagnostics, .calibration].contains(panel) && now - lastPaint >= 0.14 {
+      lastPaint = now
+      objectWillChange.send()
+    }
+  }
+  func tick(at now: Date = Date(), uptime monotonic: Double = ProcessInfo.processInfo.systemUptime,
+            idleSeconds: Double = CGEventSource.secondsSinceLastEventType(
+              .combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)) {
+    let previousSecond = Int(state.elapsed)
+    let previousActivity = activity
+    let dt = monotonic - lastTick
+    let current = ActivityMonitor.state(
+      idleSeconds: idleSeconds, threshold: settings.idleMinutes, locked: locked, sleeping: sleeping)
+    let wasPausedForInput = pausedForInput
+    pausedForInput = current == .idle && settings.pauseIdle
+    if !trackingPaused && (dt > 5 || abs(now.timeIntervalSince(lastDate) - dt) > 2) {
+      invalidate(keepPosition: source == .hardware)
+    } else if !trackingPaused && !calibrating && !awayFromDesk && current.countsTime(pauseIdle: settings.pauseIdle) {
+      if wasPausedForInput {
+        // Receiving input starts a new timed session even if the desk stayed in the same position.
+        state.restartSessionTimer()
+        reminder.reset()
+        notice = ""
+      } else if previousActivity.countsTime(pauseIdle: settings.pauseIdle) {
+        state.account(from: lastDate, to: now, activity: current, pauseIdle: settings.pauseIdle)
+      }
+    }
+    activity = current
+    updateRestAnimation(at: monotonic)
+    lastTick = monotonic
+    lastDate = now
+    if online && monotonic - lastDelivery > 1.2 { lost("Sample stream stalled") }
+    if current != .active && menuBreak != nil { menuBreak = nil }
+    if !trackingPaused && !calibrating && !awayFromDesk,
+      let message = reminder.poll(
+        position: displayedPosition, elapsed: state.elapsed, activity: activity, settings: settings)
+    {
+      notice = message
+      if source == .hardware && settings.notifications {
+        menuBreak = MenuBreak(position: state.stable, expires: monotonic + 12)
+      }
+    }
+    if monotonic - lastFlush >= 30 {
+      saveHistory()
+      lastFlush = monotonic
+    }
+    if previousSecond != Int(state.elapsed) || previousActivity != current || wasPausedForInput != pausedForInput {
+      objectWillChange.send()
+    }
+    onTick?()
+  }
+  func completeSetup(position: Position?, sit: Int, stand: Int, pauseIdle: Bool,
+                     devices: [DeskAccessory], openCalibration: Bool) {
+    guard source == .hardware else { return }
+    var prefs = settings
+    prefs.sitMinutes = sit
+    prefs.standMinutes = stand
+    prefs.pauseIdle = pauseIdle
+    prefs.finishedSetup = true
+    prefs.selectedDeskDevices = devices
+    let wasAway = awayFromDesk
+    settings = prefs
+    applyDeskConnection(wasAway: wasAway)
+    if let position { correct(position) }
+    needsSetup = false
+    panel = openCalibration && liveProfile == nil ? .calibration : .today
+  }
+  private func updateFlight(from previous: Position, detected: Bool, time: Double = ProcessInfo.processInfo.systemUptime) {
+    guard state.stable != previous else { return }
+    if state.stable.confirmed && (detected || previous.confirmed) {
+      let rising = state.stable == .standing
+      let start = detected && flight?.expected != nil && flight?.rising == rising ? flight?.pose(at: time).height : nil
+      flight = DeskFlight(rising: rising, began: time, startHeight: start)
+    } else {
+      flight = nil
+    }
+  }
+
+  func correct(_ p: Position) {
+    guard !trackingPaused && !awayFromDesk else { return }
+    let previous = state.stable
+    state.set(p)
+    updateFlight(from: previous, detected: false)
+    reminder.reset()
+    notice = ""
+    saveHistory()
+    objectWillChange.send()
+    onTick?()
+  }
+  func snooze() {
+    reminder.snooze(elapsed: state.elapsed, minutes: 10)
+    notice = "Snoozed for 10 counted minutes."
+    objectWillChange.send()
+  }
+  private func saveHistory() {
+    guard storageReady && source == .hardware else { return }
+    do { try store.write(state.archive, "history.json") } catch {
+      note = error.localizedDescription
+    }
+  }
+  private func persistSettings() {
+    guard storageReady else { return }
+    do { try store.write(settings, "settings.json") } catch { note = error.localizedDescription }
+  }
+  func record() {
+    guard online else { return }
+    markedStart = nil
+    markedStop = nil
+    trialDirectory = nil
+    if evaluationMode, source == .hardware, let profile = liveProfile, profile.wellFormed, !calibrating {
+      trialDirectory = recordings.appendingPathComponent(
+        "evaluation/\(Int(profile.created.timeIntervalSince1970))")
+    }
+    recordingLabel = label
+    raw = []
+    note = ""
+    objectWillChange.send()
+  }
+  func markMotor() {
+    guard raw?.isEmpty == false else { return }
+    let stamp = Date().timeIntervalSince1970
+    if markedStart == nil { markedStart = stamp } else { markedStop = stamp }
+    objectWillChange.send()
+  }
+  func finishRecording() {
+    guard let samples = raw else { return }
+    raw = nil
+    do {
+      let dir = trialDirectory ?? recordings.appendingPathComponent("diagnostics")
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let file = dir.appendingPathComponent(
+        "\(source.rawValue)-\(scenario)-\(UUID().uuidString.prefix(8)).csv")
+      try CSV.save(samples, to: file)
+      note = "Saved \(samples.count) samples in \(dir.lastPathComponent)."
+      if trialDirectory != nil, let first = samples.first, let last = samples.last {
+        var truth: [TruthEvent] = []
+        if recordingLabel == .up || recordingLabel == .down {
+          guard let a = markedStart, let b = markedStop, a >= first.time, b > a, b <= last.time
+          else {
+            throw Failure("CSV saved. Missing motor markers exclude this trip from evaluation.")
+          }
+          truth = [
+            TruthEvent(direction: recordingLabel, start: a - first.time, stop: b - first.time)
+          ]
+        }
+        let entry = EvaluationClip(file: file.lastPathComponent, events: truth)
+        try JSONEncoder().encode([entry]).write(
+          to: file.deletingPathExtension().appendingPathExtension("trial.json"), options: .atomic)
+        note = "Evaluation trial and ground truth saved in \(dir.lastPathComponent)."
+      }
+    } catch { note = error.localizedDescription }
+    objectWillChange.send()
+  }
+  func beginCalibration() {
+    guard source == .hardware && online && !calibrating else { return }
+    guard storageReady else {
+      calNote = "Resolve the local data error before starting calibration."
+      objectWillChange.send()
+      return
+    }
+    detector.reset()
+    detector.profile = nil
+    travelHint = nil
+    flight = nil
+    calibrating = true
+    calibrationClips = []
+    calCapture = nil
+    calNote = ""
+    calRun = UUID().uuidString
+    correct(.sitting)
+  }
+  var calDirection: DeskCore.Label { calibrationClips.count.isMultiple(of: 2) ? .up : .down }
+  func beginTrip() {
+    guard calibrating, calCapture == nil, online else { return }
+    state.set(.unknown)
+    calCapture = []
+    calNote = ""
+    objectWillChange.send()
+  }
+  func finishTrip() {
+    guard var clip = calCapture else { return }
+    calCapture = nil
+    let label = calDirection
+    let index = calibrationClips.count
+    for i in clip.indices { clip[i].label = label }
+    do {
+      let dir = recordings.appendingPathComponent("calibration/\(calRun)")
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      try CSV.save(
+        clip,
+        to: dir.appendingPathComponent(
+          "\(index+1)-\(label.rawValue)-\(UUID().uuidString.prefix(6)).csv"))
+      let sig = try CalibrationEngine.signature(clip)
+      calibrationClips.append(sig)
+      if calibrationClips.count >= 6 {
+        let up = [0, 2, 4].map { calibrationClips[$0] }
+        let down = [1, 3, 5].map { calibrationClips[$0] }
+        let candidate = try CalibrationEngine.train(up: up, down: down, origin: .hardware)
+        if calibrationClips.count == 8 {
+          try CalibrationEngine.validate(
+            candidate, up: calibrationClips[6], down: calibrationClips[7])
+          guard storageReady else { throw Failure("Local profile storage unavailable.") }
+          let validated = Profile(validating: candidate, at: Date())
+          if let previous = liveProfile {
+            try store.write(previous, "previous-profile-" + UUID().uuidString + ".json")
+          }
+          try store.write(validated, "profile.json")
+          liveProfile = validated
+          detector.profile = validated
+          calibrating = false
+          correct(.sitting)
+          calNote =
+            "Profile saved. Both fresh trips matched. Measure accuracy on separate evaluation recordings."
+        }
+      }
+    } catch {
+      if calibrationClips.count > index {
+        cancelCalibration()
+        calNote = error.localizedDescription
+      } else {
+        calNote = error.localizedDescription + " Retry from " + (label == .up ? "sitting" : "standing") + " height."
+      }
+    }
+    objectWillChange.send()
+  }
+  func cancelCalibration(keepPosition: Bool = false) {
+    if calibrating {
+      invalidate(keepPosition: keepPosition)
+      detector.profile = liveProfile
+    }
+    calibrationClips = []
+    calCapture = nil
+    calibrating = false
+    calNote = ""
+    objectWillChange.send()
+  }
+  func setLogin(_ on: Bool) {
+    do {
+      if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+      loginStatus =
+        SMAppService.mainApp.status == .requiresApproval
+        ? "Approve updownup in System Settings → Login Items." : "Login preference updated."
+    } catch { loginStatus = error.localizedDescription }
+  }
+  func stop() {
+    cancelImport()
+    accessoryMonitor?.stop()
+    accessoryMonitor = nil
+    tickTimer?.invalidate()
+    generation += 1
+    sensor?.stop()
+    if raw != nil { finishRecording() }
+    saveHistory()
+    for (center, token) in subscriptions { center.removeObserver(token) }
+  }
+}

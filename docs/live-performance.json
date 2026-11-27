@@ -1,0 +1,11 @@
+{
+  "mode": "ordinary user, live sensors, release, menu closed",
+  "duration_s": 35,
+  "interval_s": 2,
+  "observations": 17,
+  "cpu_percent_mean": 0.6294117647058823,
+  "cpu_percent_max": 2.7,
+  "summed_rss_mib_mean": 63.02757352941177,
+  "summed_rss_mib_max": 67.59375,
+  "status_at_end": "Source Live hardware, online true, delivered 133.0558288966534 Hz"
+}

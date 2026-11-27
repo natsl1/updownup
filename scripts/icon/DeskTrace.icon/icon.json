@@ -1,0 +1,16 @@
+{
+  "fill": { "solid": "srgb:0.00000,0.00000,0.00000,1.00000" },
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "Standing meerkat",
+          "image-name": "Meerkat.png",
+          "glass": false
+        }
+      ],
+      "specular": false
+    }
+  ],
+  "supported-platforms": { "squares": ["macOS"] }
+}
