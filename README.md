@@ -1,23 +1,25 @@
 # updownup
 
-A menu bar meerkat for your standing desk. With a MacBook that moves with the desk, updownup learns its motion, tracks sitting and standing time, and reminds you to switch. You can also change position manually.
+A menu bar meerkat for your standing desk. It tracks how long you sit or stand, reminds you to switch, and shows your daily totals. Click the menu bar timer to change position manually.
 
-![The updownup menu bar controls](docs/screenshots/menu.png)
+![Today shows your desk position, session timer and daily totals](docs/screenshots/today.png)
 
 ## Install
 
-1. [Download updownup.dmg](https://github.com/natsl1/updownup/releases/latest/download/updownup.dmg). Requires Apple Silicon and macOS 14 or later. Automatic detection has been tested on an M5 Pro MacBook Pro.
-2. Open the DMG, drag **updownup** onto **Applications**, then eject the disk image. If you installed an earlier per-user PKG, quit the app and replace your copy in `~/Applications`.
-3. Open **updownup** and follow the setup assistant.
+[Download updownup for Mac](https://github.com/natsl1/updownup/releases/latest/download/updownup.dmg) · Apple Silicon, macOS 14 or later.
 
-**If macOS blocks the first launch**
+Open the DMG, drag **updownup** to **Applications**, then open the installed app. Updating a copy in `~/Applications`? Quit it first and replace it in the same folder.
 
-This release has no Apple notarization. If you trust the official download and macOS cannot verify the developer, try opening the installed app once. Dismiss the warning, go to **System Settings → Privacy & Security → Security**, click **Open Anyway** beside updownup, then confirm **Open**. Discard the copy if macOS reports damage or malware. [Apple’s instructions](https://support.apple.com/en-us/102445)
+**First launch.** This app has no Apple notarization. If macOS cannot verify the developer and you trust the download, dismiss the warning. Go to **System Settings → Privacy & Security → Open Anyway**, then confirm **Open**. [Apple’s guide](https://support.apple.com/en-us/102445)
+
+## How it works
+
+Keep your MacBook on the moving desk. During setup, raise and lower the desk so updownup can learn its motion from the built-in sensors. A confirmed rise starts the standing timer and a confirmed descent starts the sitting timer. An unclear movement keeps the current position. Automatic detection has been tested on an M5 Pro MacBook Pro.
 
 ## Report a bug
 
-1. Open **Settings → Report a bug…**. For a detection issue, click **Record motion (30 seconds)** and move the desk once.
-2. Click **Save report…**. The ZIP contains diagnostic information, recent tracking events, and any motion you recorded. You choose what to share.
-3. [Open a GitHub issue](https://github.com/natsl1/updownup/issues/new), describe what you expected and what happened, and attach the ZIP if helpful. If the app won’t open, just include your Mac model, macOS version and the error message.
+[Open a GitHub issue](https://github.com/natsl1/updownup/issues/new) with what you expected and what happened. To attach diagnostics, choose **Settings → Report a bug… → Save report…**. For a missed or incorrect movement, click **Record motion** first and move the desk once. Review the ZIP before sharing.
 
-[Build from source](docs/guide.md#build-and-test) · [🍪 Buy the meerkat a snack](https://buymeacoffee.com/updownup)
+## Buy Me a Coffee
+
+[🍪 Buy the meerkat a snack](https://buymeacoffee.com/updownup)
