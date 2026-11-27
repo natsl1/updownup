@@ -50,7 +50,7 @@
 
 ```sh
 swift test
-./scripts/package.sh
+./scripts/package.sh pkg
 installer -pkg dist/updownup.pkg -target CurrentUserHomeDirectory
 bin=~/Applications/updownup.app/Contents/MacOS
 qa_dir=$(mktemp -d)

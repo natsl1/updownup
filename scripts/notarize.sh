@@ -11,17 +11,17 @@ case "$identity" in
     "Developer ID Application: "*) ;;
     *) echo "Use the full Developer ID Application identity name." >&2; exit 2 ;;
 esac
-test -f dist/updownup.pkg || { echo "Run scripts/package.sh first." >&2; exit 1; }
+mkdir -p dist
 stage=$(mktemp -d dist/notarization.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
-pkgutil --expand-full dist/updownup.pkg "$stage/unpacked"
-app="$stage/unpacked/updownupComponent.pkg/Payload/updownup.app"
-for component in "$app/Contents/MacOS/desk-sensor" "$app/Contents/MacOS/deskdiag" "$app"; do
-    codesign --force --options runtime --timestamp --sign "$identity" "$component"
-done
-codesign --verify --deep --strict "$app"
-ditto -c -k --keepParent "$app" "$stage/submission.zip"
-if ! xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$profile" --wait --no-progress --output-format plist > "$stage/result.plist"; then
+xcrun notarytool history --keychain-profile "$profile" --output-format json > /dev/null
+app="$stage/updownup.app"
+scripts/build-app.sh "$app" "$identity"
+dmg="$stage/updownup.dmg"
+scripts/make-dmg.sh "$app" "$dmg"
+codesign --force --timestamp --identifier local.desktrace.app.dmg --sign "$identity" "$dmg"
+codesign --verify --strict "$dmg"
+if ! xcrun notarytool submit "$dmg" --keychain-profile "$profile" --wait --no-progress --output-format plist > "$stage/result.plist"; then
     if id=$(plutil -extract id raw "$stage/result.plist" 2>/dev/null); then
         echo "Submission ID: $id" >&2
         xcrun notarytool log "$id" --keychain-profile "$profile" >&2
@@ -35,11 +35,11 @@ if [ "$status" != "Accepted" ]; then
     xcrun notarytool log "$id" --keychain-profile "$profile" >&2
     exit 1
 fi
-xcrun stapler staple "$app"
-xcrun stapler validate "$app"
+xcrun stapler staple "$dmg"
+xcrun stapler validate "$dmg"
+spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 spctl --assess --type execute --verbose "$app"
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
-archive="dist/updownup-$version-notarized.zip"
-ditto -c -k --keepParent "$app" "$stage/release.zip"
-mv "$stage/release.zip" "$archive"
+archive="dist/updownup-$version-notarized.dmg"
+mv "$dmg" "$archive"
 shasum -a 256 "$archive"

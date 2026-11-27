@@ -20,37 +20,15 @@
 - README 첫 화면에 설치 순서, 지원 표, 센서가 없을 때의 동작, 교정과 도크 등록 방법을 둔다. 기기 호환성 제보는 모델 식별자, macOS 버전, 일반 사용자 권한의 샘플 수신 여부, 책상 상승·하강 결과로 받는다.
 - macOS CI에서 swift test와 앱 패키징을 실행한다. 자동 감지 검증에는 실제 Mac과 책상이 필요하다.
 
-현재 로컬 설치 파일은 `dist/updownup.pkg`다. macOS 설치 프로그램이 사용자별 `~/Applications/updownup.app`을 같은 위치에서 교체한다. 아래 ZIP 공증 절차는 별도의 공개 배포 경로다.
+## DMG 빌드와 공증
 
-## 설치용 GitHub Release
+`./scripts/package.sh`는 로컬 테스트용 `dist/updownup.dmg`를 만든다. Finder에서 열고 updownup을 Applications 폴더로 드래그한다. 기존 0.1.0 PKG 사용자는 메뉴에서 앱을 종료하고 Finder에서 기존 앱이 있는 폴더로 드래그하여 교체할 수 있다. 예전 PKG를 재현하려면 `./scripts/package.sh pkg`를 사용한다.
 
-1. 정식 번들 식별자, 버전 및 빌드 번호를 정한다. 식별자를 변경한다면 기존 알림 권한과 로그인 항목도 확인한다.
-2. Apple Developer Program에서 발급받은 Developer ID Application 인증서로 두 보조 실행 파일을 먼저, 앱을 마지막으로 서명한다. Hardened Runtime과 보안 타임스탬프를 적용한다. 현행 scripts/package.sh는 개발용 ad-hoc 서명을 수행한다.
-3. 서명한 앱을 ZIP으로 묶어 notarytool로 제출하고 Accepted를 확인한다. 앱에 stapler로 티켓을 첨부한 뒤 최종 앱 전용 ZIP을 다시 만든다. codesign, stapler validate, spctl로 검증한다. [Apple 직접 배포 및 공증](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
-4. 태그에 해당하는 GitHub Release에 앱 전용 ZIP을 별도 첨부한다. 파일 이름에 버전과 arm64를 넣고 릴리스 노트에 SHA-256, 최소 OS와 실측 기종을 적는다. GitHub가 자동 생성하는 소스 아카이브와 설치 파일을 구분한다. [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
-5. 깨끗한 두 번째 Mac에서 브라우저로 릴리스 파일을 다운로드하고, 압축 해제 → Applications로 이동 → 첫 실행을 확인한다. Gatekeeper 통과 후 일반 계정에서 센서 수신, 수동 모드, 도크 분리·재연결, 업데이트 후 설정 보존을 확인한다.
-
-사용자에게 전달할 첫 설치 경로는 **Releases → 앱 ZIP → Applications → updownup 열기**다. 소스 공개와 서명된 앱 배포는 각각 준비되는 시점에 진행할 수 있다.
-
-## updownup 공증 명령
-
-Apple Developer Program의 Account Holder가 Developer ID Application 인증서를 발급하고 개인 키가 있는 빌드 Mac의 키체인에 설치한다. Xcode 명령줄 도구로 아래 명령을 프로젝트 디렉터리에서 실행한다. [Apple 인증서 발급](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+Apple Developer Program의 Account Holder가 이 Mac에서 개인 키가 있는 Developer ID Application 인증서를 준비한다. 공증용 Apple 계정 인증 정보는 대화형으로 키체인에 저장한다. [인증서 발급](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) · [Apple 공증 절차](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ```sh
-security find-identity -v -p codesigning
-xcrun notarytool store-credentials DeskTrace-Notary
+xcrun notarytool store-credentials updownup-notary
+./scripts/notarize.sh "Developer ID Application: YOUR NAME (TEAMID)" updownup-notary
 ```
 
-두 번째 명령은 최초 한 번 실행한다. 대화형 안내에서 Apple 계정과 개발자 Team ID, 앱 전용 암호를 입력하거나 App Store Connect API 키를 사용한다. 다음 명령에는 위 목록에 표시된 인증서 이름과 키체인 프로필 이름을 넣는다. [Apple 공증 절차](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
-
-```sh
-./scripts/package.sh
-./scripts/notarize.sh "Developer ID Application: YOUR NAME (TEAMID)" DeskTrace-Notary
-```
-
-스크립트는 앱 복사본의 두 보조 실행 파일과 앱을 순서대로 서명하고 ZIP을 Apple에 제출한다. Accepted 이후 앱에 티켓을 첨부하고 Gatekeeper 평가를 거쳐 dist/updownup-버전-notarized.zip과 SHA-256을 출력한다. 이 ZIP을 새 Mac에서 시험한 뒤 GitHub Release에 첨부한다. 공증 상태 및 오류 상세 조회는 다음 명령을 사용한다.
-
-```sh
-xcrun notarytool history --keychain-profile DeskTrace-Notary
-xcrun notarytool log SUBMISSION_ID --keychain-profile DeskTrace-Notary
-```
+두 보조 실행 파일과 앱을 Hardened Runtime으로 서명한 뒤 압축 DMG에 개발자 서명과 타임스탬프를 추가하여 Apple에 제출한다. 승인된 DMG에 티켓을 첨부하고 Gatekeeper 평가를 통과하면 `dist/updownup-버전-notarized.dmg`와 SHA-256을 출력한다. 배포 시 이 파일을 GitHub Release에 첨부하고 README의 다운로드 링크를 갱신한다.

@@ -43,9 +43,10 @@ Use an Apple Silicon Mac with Xcode or a Swift 5.9+ toolchain and a macOS 14+ SD
 ```sh
 swift test
 ./scripts/package.sh
-installer -pkg dist/updownup.pkg -target CurrentUserHomeDirectory
-open "$HOME/Applications/updownup.app"
+open dist/updownup.dmg
 ```
+
+Drag **updownup.app** onto **Applications** in the disk image, eject the image, then open the installed app. To replace an existing per-user installation, quit it and drag the new app into `~/Applications` instead.
 
 The bundle includes the SwiftUI app, the C motion reader and the Swift diagnostic CLI. Rebuild from source when transferring to another Mac if that machine's local execution policy requires it.
 
