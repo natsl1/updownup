@@ -524,11 +524,21 @@ final class LifecycleTests: XCTestCase {
     let observer = NotificationCenter.default.addObserver(forName: NSPopover.willShowNotification,
                                                           object: nil, queue: nil) { _ in shown += 1 }
     defer { NotificationCenter.default.removeObserver(observer) }
+    let button = try XCTUnwrap(delegate.item.button)
+    let window = try XCTUnwrap(button.window)
+    let bounds = window.convertToScreen(button.convert(button.bounds, to: nil))
+    let anchor = NSPoint(x: bounds.midX, y: bounds.midY)
     for expected in [1, 1, 2] {
+      // The system menu bar can deliver mouse-down globally before forwarding mouse-up.
+      delegate.dismissForOutsideClick(at: anchor)
       delegate.handleStatusClick(event)
       RunLoop.main.run(until: Date().addingTimeInterval(0.03))
       XCTAssertEqual(shown, expected)
     }
+    delegate.dismissForOutsideClick(at: NSPoint(x: bounds.maxX + 10, y: bounds.midY))
+    delegate.handleStatusClick(event)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    XCTAssertEqual(shown, 3, "An outside click dismisses the popover, so the next status click opens it.")
     delegate.handleStatusClick(event)
   }
 

@@ -209,13 +209,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         if event.keyCode == 53 { quickControls.performClose(nil); return nil }
       } else if event.window !== quickControls.contentViewController?.view.window &&
                   event.window !== item.button?.window {
-        quickControls.performClose(nil)
+        dismissForOutsideClick(at: event.cgEvent?.unflippedLocation ?? NSEvent.mouseLocation)
       }
       return event
     }
-    outsideDismissal = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
-      self?.quickControls.performClose(nil)
+    outsideDismissal = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] event in
+      self?.dismissForOutsideClick(at: event.cgEvent?.unflippedLocation ?? NSEvent.mouseLocation)
     }
+  }
+
+  func dismissForOutsideClick(at screenPoint: NSPoint) {
+    // The menu bar may deliver the press through a different process or window.
+    // Its matching release belongs to the status button's toggle handler.
+    if let button = item.button, let window = button.window {
+      let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+      if anchor.contains(screenPoint) { return }
+    }
+    quickControls.performClose(nil)
   }
 
   func popoverDidClose(_ notification: Notification) {
@@ -226,7 +236,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   }
 
   func applicationDidResignActive(_ notification: Notification) {
-    quickControls.performClose(nil)
+    guard quickControls.isShown else { return }
+    if NSEvent.pressedMouseButtons != 0 {
+      dismissForOutsideClick(at: NSEvent.mouseLocation)
+    } else {
+      quickControls.performClose(nil)
+    }
   }
 
   func makeStatusMenu() -> NSMenu {
