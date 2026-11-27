@@ -1,6 +1,8 @@
 # updownup
 
-A menu bar meerkat for your standing desk. It tracks how long you sit or stand, reminds you to switch, and shows your daily totals. Click the menu bar timer to change position manually.
+A menu bar meerkat for your standing desk. It tracks how long you sit or stand, reminds you to switch, and shows your daily totals. Click the meerkat to change position manually.
+
+<img src="docs/screenshots/standing-menu.gif" width="352" alt="The standing meerkat looks around and walks across the macOS menu bar.">
 
 ![Today shows your desk position, session timer and daily totals](docs/screenshots/today.png)
 

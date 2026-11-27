@@ -41,18 +41,20 @@ struct SessionCard: View {
       }.contentTransition(reduced ? .identity : .opacity)
         .animation(reduced ? nil : .easeOut(duration: 0.2), value: m.displayedPosition)
         .font(.system(size: 22, weight: .semibold, design: .rounded))
-      Text(clockText(m.state.elapsed))
-        .font(.system(size: 45, weight: .bold, design: .rounded)).monospacedDigit()
-      if m.state.stable.confirmed {
-        let total = max(1, m.state.elapsed + m.remaining)
-        let fraction = min(1, max(0, m.state.elapsed / total))
-        GeometryReader { bounds in
-          ZStack(alignment: .leading) {
-            Capsule().fill(Studio.ink.opacity(0.09))
-            Capsule().fill(m.state.stable == .standing ? Studio.teal : Studio.violet)
-              .frame(width: bounds.size.width * fraction)
-          }
-        }.frame(maxWidth: 180).frame(height: 5).padding(.vertical, 5).accessibilityHidden(true)
+      if let elapsed = m.displayedElapsed {
+        Text(clockText(elapsed))
+          .font(.system(size: 45, weight: .bold, design: .rounded)).monospacedDigit()
+        if m.state.stable.confirmed {
+          let total = max(1, elapsed + m.remaining)
+          let fraction = min(1, max(0, elapsed / total))
+          GeometryReader { bounds in
+            ZStack(alignment: .leading) {
+              Capsule().fill(Studio.ink.opacity(0.09))
+              Capsule().fill(m.state.stable == .standing ? Studio.teal : Studio.violet)
+                .frame(width: bounds.size.width * fraction)
+            }
+          }.frame(maxWidth: 180).frame(height: 5).padding(.vertical, 5).accessibilityHidden(true)
+        }
       }
       if m.trackingPaused {
         Button("Resume tracking") { m.toggleTracking() }.buttonStyle(DeskPill())
@@ -62,7 +64,7 @@ struct SessionCard: View {
         Label("Away · No recent input", systemImage: "pause.fill")
       } else if m.activity == .locked || m.activity == .sleeping {
         Label("Paused · " + m.activity.rawValue, systemImage: "pause.fill")
-      } else {
+      } else if m.displayedElapsed != nil {
         Text("Next reminder in " + clockText(m.remaining)).monospacedDigit()
       }
     }.font(.subheadline)

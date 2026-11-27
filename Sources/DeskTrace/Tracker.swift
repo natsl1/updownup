@@ -69,6 +69,7 @@ final class Tracker: ObservableObject {
     default: return displayedPosition.rawValue
     }
   }
+  var displayedElapsed: Double? { upwardPreview == nil ? state.elapsed : nil }
   var upwardPreview: Bool? {
     switch displayedPosition {
     case .movingUp: return true

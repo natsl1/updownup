@@ -119,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let arrow = model.upwardPreview.map { $0 ? "↑ " : "↓ " } ?? ""
     let away = model.isAway
     let state = model.trackingPaused || away ? model.menuState : mark + arrow + model.positionTitle
-    let elapsed = away || model.trackingPaused ? "" : clockText(model.state.elapsed, padMinutes: true)
+    let elapsed = away || model.trackingPaused ? "" : (model.displayedElapsed.map { clockText($0, padMinutes: true) } ?? "")
     let hint = model.menuBreak.flatMap { time < $0.expires ? $0.title : nil }
     let title = hint ?? (elapsed.isEmpty ? state : state + "  ·  " + elapsed)
     if title != titleText {
@@ -249,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
 
   private func updateStatusMenu(_ menu: NSMenu) {
     if let title = menu.items.first {
-      let text = model.menuState + "  ·  " + clockText(model.state.elapsed, padMinutes: true)
+      let text = model.menuState + (model.displayedElapsed.map { "  ·  " + clockText($0, padMinutes: true) } ?? "")
       if title.title != text { title.title = text }
       if title.isEnabled { title.isEnabled = false }
     }

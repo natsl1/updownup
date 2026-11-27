@@ -212,6 +212,9 @@ final class LifecycleTests: XCTestCase {
       XCTAssertEqual(DeskReading(model: tracker), rising ? .rising : .lowering)
       XCTAssertEqual(tracker.displayedPosition, rising ? .movingUp : .movingDown)
       XCTAssertTrue(app.item.button?.title.contains(tracker.positionTitle) == true)
+      XCTAssertNil(tracker.displayedElapsed)
+      XCTAssertEqual(app.item.button?.title.trimmingCharacters(in: .whitespaces), rising ? "↑ Rising" : "↓ Lowering")
+      XCTAssertEqual(app.makeStatusMenu().items.first?.title, tracker.positionTitle)
       let estimate = try XCTUnwrap(tracker.flight)
       XCTAssertEqual(estimate.expected, mean)
       let early = estimate.pose(at: estimate.began + 0.1*mean).height
@@ -226,6 +229,8 @@ final class LifecycleTests: XCTestCase {
       XCTAssertGreaterThanOrEqual(tracker.state.elapsed, 4)
       batch(Array(trace.drop { $0.time <= midTrip }))
       XCTAssertEqual(tracker.state.elapsed, 0)
+      XCTAssertEqual(tracker.displayedElapsed, 0)
+      XCTAssertTrue(app.makeStatusMenu().items.first?.title.contains("00:00") == true)
       XCTAssertTrue(app.item.button?.title.contains("00:00") == true)
       XCTAssertEqual(tracker.positionTitle, rising ? "Standing" : "Sitting")
       XCTAssertTrue(app.item.button?.title.contains(tracker.positionTitle) == true)

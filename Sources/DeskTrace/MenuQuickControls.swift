@@ -11,9 +11,11 @@ struct MenuQuickControls: View {
       HStack(spacing: 8) {
         Text(m.menuState).allowsHitTesting(false)
         Spacer(minLength: 4).allowsHitTesting(false)
-        Text(clockText(m.state.elapsed, padMinutes: true)).monospacedDigit()
-          .accessibilityLabel("Current session " + clockText(m.state.elapsed))
-          .allowsHitTesting(false)
+        if let elapsed = m.displayedElapsed {
+          Text(clockText(elapsed, padMinutes: true)).monospacedDigit()
+            .accessibilityLabel("Current session " + clockText(elapsed))
+            .allowsHitTesting(false)
+        }
         Button { m.toggleTracking() } label: {
           Image(systemName: m.trackingPaused ? "play.fill" : "pause.fill")
             .font(.system(size: 12, weight: .semibold))
