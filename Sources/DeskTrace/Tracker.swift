@@ -18,6 +18,26 @@ func clockText(_ value: Double, padMinutes: Bool = false) -> String {
     ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
     : String(format: padMinutes ? "%02d:%02d" : "%d:%02d", s / 60, s % 60)
 }
+enum CalibrationMode {
+  case direction, presets
+  var trips: Int { self == .direction ? 4 : 8 }
+
+  func profile(for clips: [Signature]) throws -> Profile? {
+    let up = stride(from: 0, to: clips.count, by: 2).map { clips[$0] }
+    let down = stride(from: 1, to: clips.count, by: 2).map { clips[$0] }
+    switch self {
+    case .direction:
+      return try CalibrationEngine.guidedDirectionProfile(up: up, down: down)
+    case .presets:
+      guard clips.count == 6 || clips.count == trips else { return nil }
+      let trained = try CalibrationEngine.train(up: Array(up.prefix(3)), down: Array(down.prefix(3)), origin: .hardware)
+      guard clips.count == trips else { return nil }
+      try CalibrationEngine.validate(trained, up: up[3], down: down[3])
+      return Profile(validating: trained, at: Date())
+    }
+  }
+}
+
 final class Tracker: ObservableObject {
   @Published var panel = Panel.today
   private(set) var needsSetup = false
@@ -58,6 +78,7 @@ final class Tracker: ObservableObject {
   var markedStart: Double?, markedStop: Double?
   var trialDirectory: URL?
   var raw: [Sample]?, recordingLabel = DeskCore.Label.other
+  private(set) var calibrationMode = CalibrationMode.direction
   var calibrationClips: [Signature] = [], calibrating = false, calCapture: [Sample]?, calNote = "",
     calRun = ""
   @Published private(set) var travelHint: Position?
@@ -247,10 +268,8 @@ final class Tracker: ObservableObject {
     if !isTest {
       accessoryMonitor = DeskAccessories { [weak self] in self?.updateDeskAccessories($0) }
       accessoryMonitor?.start()
+      locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
-    locked =
-      (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool
-      ?? false
     if demo { switchSource(TimedProvider(), origin: .synthetic) } else { live() }
     updateRestAnimation(at: ProcessInfo.processInfo.systemUptime)
     // Sample within each displayed second so callback jitter cannot cross two boundaries.
@@ -427,7 +446,7 @@ final class Tracker: ObservableObject {
       tick()
       cancelImport()
       if raw != nil { finishRecording() }
-      if calibrating { cancelCalibration(keepPosition: true) }
+      if calibrating { cancelCalibration() }
       generation += 1
       sensor?.stop()
       detector.reset()
@@ -469,7 +488,7 @@ final class Tracker: ObservableObject {
     rate = 0
     if raw != nil { finishRecording() }
     if calibrating {
-      cancelCalibration(keepPosition: source == .hardware)
+      cancelCalibration()
       calNote = "Capture interrupted. Start calibration again."
     }
     objectWillChange.send()
@@ -499,7 +518,7 @@ final class Tracker: ObservableObject {
       if let t = lastSampleTime, sample.time - t > 0.20 || sample.time <= t {
         invalidate(keepPosition: source == .hardware)
         if calibrating {
-          cancelCalibration(keepPosition: source == .hardware)
+          cancelCalibration()
           calNote = "The sensor stream skipped samples. Restart calibration."
         }
       }
@@ -736,7 +755,7 @@ final class Tracker: ObservableObject {
     } catch { note = error.localizedDescription }
     objectWillChange.send()
   }
-  func beginCalibration() {
+  func beginCalibration(mode: CalibrationMode = .direction) {
     guard source == .hardware && online && !calibrating else { return }
     guard storageReady else {
       calNote = "Resolve the local data error before starting calibration."
@@ -747,17 +766,18 @@ final class Tracker: ObservableObject {
     detector.profile = nil
     travelHint = nil
     flight = nil
+    state.moving = nil
+    calibrationMode = mode
     calibrating = true
     calibrationClips = []
     calCapture = nil
     calNote = ""
     calRun = UUID().uuidString
-    correct(.sitting)
+    objectWillChange.send()
   }
   var calDirection: DeskCore.Label { calibrationClips.count.isMultiple(of: 2) ? .up : .down }
   func beginTrip() {
     guard calibrating, calCapture == nil, online else { return }
-    state.set(.unknown)
     calCapture = []
     calNote = ""
     objectWillChange.send()
@@ -775,43 +795,41 @@ final class Tracker: ObservableObject {
         clip,
         to: dir.appendingPathComponent(
           "\(index+1)-\(label.rawValue)-\(UUID().uuidString.prefix(6)).csv"))
+      guard clip.allSatisfy({ $0.origin == .hardware }) else { throw Failure("Live desk samples are required.") }
       let sig = try CalibrationEngine.signature(clip)
-      calibrationClips.append(sig)
-      if calibrationClips.count >= 6 {
-        let up = [0, 2, 4].map { calibrationClips[$0] }
-        let down = [1, 3, 5].map { calibrationClips[$0] }
-        let candidate = try CalibrationEngine.train(up: up, down: down, origin: .hardware)
-        if calibrationClips.count == 8 {
-          try CalibrationEngine.validate(
-            candidate, up: calibrationClips[6], down: calibrationClips[7])
-          guard storageReady else { throw Failure("Local profile storage unavailable.") }
-          let validated = Profile(validating: candidate, at: Date())
-          if let previous = liveProfile {
-            try store.write(previous, "previous-profile-" + UUID().uuidString + ".json")
-          }
-          try store.write(validated, "profile.json")
-          liveProfile = validated
-          detector.profile = validated
-          calibrating = false
-          correct(.sitting)
-          calNote =
-            "Profile saved. Both fresh trips matched. Measure accuracy on separate evaluation recordings."
-        }
-      }
-    } catch {
-      if calibrationClips.count > index {
+      let proposed = calibrationClips + [sig]
+      let candidate: Profile?
+      do {
+        candidate = try calibrationMode.profile(for: proposed)
+      } catch where calibrationMode == .presets {
+        // A failed preset fit can implicate several earlier trips.
         cancelCalibration()
         calNote = error.localizedDescription
-      } else {
-        calNote = error.localizedDescription + " Retry from " + (label == .up ? "sitting" : "standing") + " height."
+        return
       }
+      if let candidate {
+        if let previous = liveProfile {
+          try store.write(previous, "previous-profile-" + UUID().uuidString + ".json")
+        }
+        try store.write(candidate, "profile.json")
+        liveProfile = candidate
+        detector.reset()
+        detector.profile = candidate
+        calibrating = false
+        correct(.sitting)
+        calNote = calibrationMode == .direction ? "Direction tracking is ready." : "Desk presets are calibrated."
+      }
+      calibrationClips = proposed
+    } catch {
+      calNote = error.localizedDescription + " Retry from " + (label == .up ? "sitting" : "standing") + " height."
     }
     objectWillChange.send()
   }
-  func cancelCalibration(keepPosition: Bool = false) {
+  func cancelCalibration() {
     if calibrating {
-      invalidate(keepPosition: keepPosition)
+      detector.reset()
       detector.profile = liveProfile
+      state.moving = nil
     }
     calibrationClips = []
     calCapture = nil

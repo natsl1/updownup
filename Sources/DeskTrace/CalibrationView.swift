@@ -65,6 +65,7 @@ struct SensorReadingCard: View {
 struct CalibrationView: View {
   @ObservedObject var m: Tracker
   @State private var preparing = false
+  @State private var mode = CalibrationMode.direction
   @Environment(\.accessibilityReduceMotion) private var reduced
 
   private var hasProfile: Bool { m.source == .hardware && m.detector.profile != nil }
@@ -80,12 +81,19 @@ struct CalibrationView: View {
           Text(m.detector.profile?.directionOnly == true ? "Direction tracking is set up" : "Desk presets are calibrated")
             .font(.system(.title2, design: .rounded, weight: .semibold))
           Text("updownup uses your saved recordings to recognize rises and descents.").font(.callout)
-          Button("Calibrate presets…") { preparing = true }.buttonStyle(DeskPill())
+          Button("Recalibrate…") {
+            mode = m.detector.profile?.directionOnly == true ? .direction : .presets
+            preparing = true
+          }.buttonStyle(DeskPill())
         } else {
           Label("Before you start", systemImage: "deskclock").foregroundStyle(Studio.violet)
           Text("Start at sitting height").font(.system(.title2, design: .rounded, weight: .semibold))
-          Text("Lower the desk to your sitting preset. Keep the Mac in its usual spot for all four round trips.")
-          Text("Three pairs teach the motion. The last pair checks it.").font(.callout).foregroundStyle(Studio.muted)
+          HStack {
+            DeskChoice(title: "Direction", icon: "arrow.up.arrow.down", tint: Studio.teal, selected: mode == .direction) { mode = .direction }
+            DeskChoice(title: "Exact presets", icon: "slider.horizontal.3", tint: Studio.violet, selected: mode == .presets) { mode = .presets }
+          }
+          Text("Keep your Mac in its usual spot and lower the desk to sitting height.")
+          Text(mode == .direction ? "Two round trips teach the app to recognize rises and descents." : "Three round trips teach your desk presets. A fourth checks the result.").font(.callout).foregroundStyle(Studio.muted)
           if hasProfile {
             Text("Tracking pauses during calibration. Your saved profile stays available until the new one passes.")
               .font(.callout).foregroundStyle(Studio.apricot)
@@ -96,7 +104,7 @@ struct CalibrationView: View {
           }
           HStack {
             action("Desk is at sitting height", icon: "checkmark") {
-              m.beginCalibration()
+              m.beginCalibration(mode: mode)
               if m.calibrating { preparing = false }
             }.disabled(!ready)
             if hasProfile { Button("Back") { preparing = false }.buttonStyle(DeskPill()) }
@@ -127,12 +135,12 @@ struct CalibrationView: View {
       rise ? "Raise to standing height" : "Lower to sitting height"
     }
     HStack {
-      Text(done < 6 ? "Learning your desk" : "Checking the profile").font(.headline)
+      Text(m.calibrationMode == .presets && done >= 6 ? "Checking the profile" : "Learning your desk").font(.headline)
       Spacer()
-      Text("Trip \(done + 1) of 8").font(.subheadline.monospacedDigit())
+      Text("Trip \(done + 1) of \(m.calibrationMode.trips)").font(.subheadline.monospacedDigit())
     }
     HStack(spacing: 5) {
-      ForEach(0..<8) { i in
+      ForEach(0..<m.calibrationMode.trips, id: \.self) { i in
         Capsule().fill(i < done ? Studio.teal : i == done ? Studio.violet : Studio.ink.opacity(0.1)).frame(height: 5)
       }
     }.accessibilityHidden(true)
@@ -140,7 +148,7 @@ struct CalibrationView: View {
       .font(.system(.title2, design: .rounded, weight: .semibold)).foregroundStyle(rise ? Studio.teal : Studio.violet)
     if recording {
       Text(elapsed < 1 ? "Keep the desk still for one second." :
-             "Use your \(rise ? "standing" : "sitting") preset. When the motor stops, wait one second and save.")
+             "Move to \(rise ? "standing" : "sitting") height. When the motor stops, wait one second and save.")
       HStack {
         action("Save this trip", icon: "stop.fill") { m.finishTrip() }.disabled(elapsed < 1)
         Spacer()

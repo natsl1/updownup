@@ -4,22 +4,35 @@ import XCTest
 @testable import DeskCore
 
 final class RecoveryTests: XCTestCase {
-  func testAmbiguousOrPartialTravelInvalidatesPhysicalState() throws {
-    let p = try CalibrationEngine.demoProfile()
+  func testUnconfirmedPresetMotionKeepsPostureAndRunningSession() throws {
+    let profile = try CalibrationEngine.demoProfile()
     let complete = (0..<900).map { Synthetic.sample(index: $0, start: 0) }
     let short = (0..<650).map { Synthetic.sample(index: $0, start: 0, duration: 2) }
-    var state = DeskStateManager()
-    state.set(.sitting)
-    let up = try XCTUnwrap(Analysis.events(complete, profile: p).first)
-    state.apply(up)
-    XCTAssertEqual(state.stable, .standing)
-    state.apply(try XCTUnwrap(Analysis.events(short, profile: p).first))
-    XCTAssertEqual(state.stable, .unknown)
-    XCTAssertEqual(state.archive.completions.count, 1)
-    state.apply(up)
-    XCTAssertEqual(state.stable, .standing)
-    state.apply(try XCTUnwrap(Analysis.events(complete).first))
-    XCTAssertEqual(state.stable, .unknown)
+    let partial = try XCTUnwrap(Analysis.events(short, profile: profile).first)
+    let uncertain = try XCTUnwrap(Analysis.events(complete).first)
+    let full = try XCTUnwrap(Analysis.events(complete, profile: profile).first)
+    let weak = Detection(type: .down, confidence: 0.4, start: 0, stop: 4, decided: 5,
+                         features: full.features, reason: "Weak evidence")
+    for position in [Position.standing, .sitting] {
+      var state = DeskStateManager()
+      state.set(position)
+      var now = Date()
+      state.account(from: now.addingTimeInterval(-3), to: now, activity: .active, pauseIdle: false)
+      let session = try XCTUnwrap(state.archive.intervals.last?.session)
+      for event in [partial, uncertain, weak] {
+        state.moving = .movingDown
+        state.account(from: now, to: now.addingTimeInterval(2), activity: .active, pauseIdle: false)
+        now = now.addingTimeInterval(2)
+        XCTAssertFalse(state.apply(event))
+        XCTAssertEqual(state.position, position)
+      }
+      XCTAssertEqual(state.elapsed, 9)
+      XCTAssertEqual(state.archive.intervals.map(\.session), [session])
+      XCTAssertTrue(state.archive.completions.isEmpty)
+      XCTAssertTrue(state.apply(full))
+      XCTAssertEqual(state.elapsed, 0)
+      XCTAssertEqual(state.position, .standing)
+    }
   }
   func testQuietInputAndIntermittentTypingDoNotConfirmTravel() throws {
     let p = try CalibrationEngine.demoProfile()

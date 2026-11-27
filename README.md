@@ -16,7 +16,7 @@ Open the DMG, drag **updownup** to **Applications**, then open the installed app
 
 ## How it works
 
-Keep your MacBook on the moving desk. During setup, raise and lower the desk so updownup can learn its motion from the built-in sensors. A confirmed rise starts the standing timer and a confirmed descent starts the sitting timer. An unclear movement keeps the current position. Automatic detection has been tested on an M5 Pro MacBook Pro.
+Keep your MacBook on the moving desk. During setup, raise and lower the desk twice so updownup can learn both directions from the built-in sensors. A confirmed rise starts the standing timer and a confirmed descent starts the sitting timer. An unclear movement keeps the current position and timer. Automatic detection has been tested on an M5 Pro MacBook Pro.
 
 ## Report a bug
 

@@ -49,15 +49,14 @@ updownup uses local USB/Bluetooth vendor and product IDs and macOS external disp
 
 ## Calibrate the physical desk
 
-This Mac can use the four saved desk trips for direction tracking without further calibration. **Direction tracking** in Diagnostics means the app uses the start pulse, motor vibration and braking pulse to infer Standing after a rise and Sitting after a descent. During a likely trip, the menu bar and Today show **Rising** or **Lowering**. During travel the meerkat gradually changes posture using the mean duration for that direction. The active profile’s example trips seed the mean, and each confirmed live trip adds one observation. Diagnostics shows the two means. The animation waits just short of the final pose until the sensor confirms arrival. The current session continues until a matching braking pulse confirms the destination. Ambiguous motion keeps the current session. Startup restores the saved desk state. A new installation starts at Unknown. This mode does not estimate height. The preset workflow below is optional.
+The setup assistant offers **Direction** tracking by default when the live sensor is available. Existing installations keep their saved profile. To calibrate again, open **Settings → Sensor sensitivity → Calibrate desk** and choose **Recalibrate…** if a profile is already saved.
 
-To recreate the directional profile for this desk, run `~/Applications/updownup.app/Contents/MacOS/deskdiag fit-direction direction.json recordings/desk-trips/{B,A,C,D}.csv` in zsh. The arguments are two rise/descent pairs. The app loads the chosen profile from `~/Library/Application Support/DeskTrace/profile.json` at startup.
+1. Keep the MacBook in its usual place and start at sitting height. Select **Desk is at sitting height**.
+2. Select **Start recording**. Wait for the movement prompt, move the desk once, wait one second after the motor stops, then choose **Save this trip**.
+3. Follow the prompts for rise, descent, rise, descent. Each direction must be consistent, with opposite starting pulses between directions. If a trip fails, return to its starting height and retry it. The guide keeps earlier accepted direction examples.
+4. The fourth accepted trip saves the profile and starts tracking from sitting. **Exact presets** remains available for the longer four-round-trip calibration. Recalibration pauses tracking and replaces the previous profile only after the new one passes and is saved.
 
-1. Place the MacBook where it will normally sit. Select the desk's sitting preset and wait for it to stop. Open **Settings → Sensor sensitivity → Calibrate desk**. If a profile is already saved, choose **Calibrate presets…** to review the setup. Check the **Sensor reading** card, then select **Desk is at sitting height**.
-2. Select **Start recording** and keep still until **Raise to standing height** appears. Run the standing preset. One second after the motor stops, select **Save this trip**.
-3. Follow the downward prompt using the sitting preset. Alternate directions for three pairs. The final, fourth pair validates both directions against the first six captures.
-4. A successful validation saves the profile and starts a sitting session. A failed individual capture identifies the missing signal. Return the desk to that trip's starting height and retry. Cross-run inconsistency or failed validation rejects the candidate.
-5. Repeat calibration after changing presets, desk, MacBook placement or hardware. Automatic tracking pauses during calibration. Cancelling or interrupting it keeps the saved profile. A new profile replaces it only after the final pair passes and the file is saved.
+A provisional move shows **Rising** or **Lowering**. Only a confirmed trip starts a new posture timer. A partial or uncertain movement returns to the last confirmed position and continues the same session. Confirmed live trips update the mean travel time for each direction, which paces the meerkat animation. Direction templates change only during explicit calibration.
 
 A weakly coupled desk may never produce usable signatures. Keep manual correction and reminders available in that case. For the experiment that establishes real accuracy, follow the [field protocol](field-protocol.md).
 

@@ -43,23 +43,27 @@ package struct Profile: Codable {
     guard directionOnly == true, replayOnly == false, signalVersion == 2, origin == .hardware,
       validTemplates(minimum: 2)
     else { return false }
-    return [up, down].allSatisfy { group in
-      group.indices.allSatisfy { i in
-        let s = group[i]
-        let others = group.indices.filter { $0 != i }.map { group[$0] }
-        return !s.relocated && s.duty > 0.55
-          && score(s, against: others) >= TransitionDetector.directionThreshold
-      }
+    return directionExamplesAgree(up) && directionExamplesAgree(down)
+  }
+
+  fileprivate func directionExamplesAgree(_ group: [Signature]) -> Bool {
+    group.indices.allSatisfy { i in
+      let sample = group[i]
+      let others = group.indices.filter { $0 != i }.map { group[$0] }
+      return !sample.relocated && sample.duty > 0.55 &&
+        (others.isEmpty || score(sample, against: others) >= TransitionDetector.directionThreshold)
     }
   }
+  fileprivate static func validExample(_ sample: Signature) -> Bool {
+    sample.directional && sample.shape.count == 16 && sample.shape.allSatisfy(\.isFinite)
+      && (1.2...55).contains(sample.duration) && sample.rms > 0
+  }
+
   private func validTemplates(minimum: Int) -> Bool {
     (signalVersion == nil || signalVersion == 2)
       && [up, down].allSatisfy { group in
         (minimum...5).contains(group.count)
-          && group.allSatisfy { s in
-            s.directional && s.shape.count == 16 && s.shape.allSatisfy(\.isFinite)
-              && s.duration >= 1.2 && s.duration <= 55 && s.rms > 0
-          }
+          && group.allSatisfy(Self.validExample)
       } && up.allSatisfy { $0.onset * up[0].onset > 0 }
       && down.allSatisfy { $0.onset * up[0].onset < 0 }
   }
@@ -122,6 +126,20 @@ package enum CalibrationEngine {
     }
     return p
   }
+  /// A guide may accept an individual trip, but only a complete live profile may be installed.
+  package static func guidedDirectionProfile(up: [Signature], down: [Signature]) throws -> Profile? {
+    let p = Profile(directionOnly: true, replayOnly: false, signalVersion: 2, origin: .hardware,
+                    up: up, down: down, created: Date())
+    guard up.allSatisfy(Profile.validExample), p.directionExamplesAgree(up) else { throw Failure("The rise did not match. Record this rise again.") }
+    guard down.allSatisfy(Profile.validExample), p.directionExamplesAgree(down) else { throw Failure("The descent did not match. Record this descent again.") }
+    if let rise = up.first, let descent = down.first, rise.onset * descent.onset >= 0 {
+      throw Failure("The rise and descent must start in opposite directions.")
+    }
+    guard up.count >= 2 && down.count >= 2 else { return nil }
+    guard p.validForLiveDirection else { throw Failure("The four trips could not confirm both directions.") }
+    return p
+  }
+
   package static func directionReference(up: [Signature], down: [Signature], origin: Origin) throws -> Profile {
     let p = Profile(directionOnly: true, replayOnly: false, signalVersion: 2, origin: origin,
                     up: up, down: down, created: Date())

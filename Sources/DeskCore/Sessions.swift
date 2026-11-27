@@ -151,24 +151,13 @@ package struct DeskStateManager {
       return true
     }
     moving = nil
-    switch e.type {
-    case .up, .down:
-      guard e.confidence >= 0.79 else {
-        set(.unknown)
-        return false
-      }
-      let dest: Position = e.type == .up ? .standing : .sitting
-      set(dest, automatic: true, at: now)
-      return true
-    case .partial, .uncertain: set(.unknown)
-    case .unrelated: if e.features.relocated { set(.unknown) }
-    case .ascending, .descending: break
-    }
-    return false
+    guard (e.type == .up || e.type == .down), e.confidence >= 0.79 else { return false }
+    set(e.type == .up ? .standing : .sitting, automatic: true, at: now)
+    return true
   }
   package mutating func account(from: Date, to: Date, activity: Activity, pauseIdle: Bool) {
     let dt = to.timeIntervalSince(from)
-    guard dt > 0, dt <= 5, activity.countsTime(pauseIdle: pauseIdle), moving == nil
+    guard dt > 0, dt <= 5, activity.countsTime(pauseIdle: pauseIdle)
     else { return }
     elapsed += dt
     guard stable.confirmed else { return }

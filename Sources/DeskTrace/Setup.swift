@@ -5,7 +5,7 @@ struct DeskSetup: View {
   @ObservedObject var m: Tracker
   @State private var step = 1
   @State private var devices: [DeskAccessory]
-  @State private var calibrate = false
+  @State private var calibrate = true
   @State private var previewFlight: DeskFlight?
   @State private var choice: Position?
   @State private var sit: Int
@@ -20,6 +20,8 @@ struct DeskSetup: View {
     _stand = State(initialValue: m.settings.standMinutes)
     _pause = State(initialValue: m.settings.pauseIdle)
   }
+
+  private var startCalibration: Bool { calibrate && m.online && m.detector.profile == nil }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -57,8 +59,8 @@ struct DeskSetup: View {
                 Label("Sensor unavailable · Manual tracking is ready", systemImage: "hand.tap")
                 Text("Choose Sitting or Standing above. You can check the sensor later in Settings → Diagnostics.").font(.callout)
               } else if m.detector.profile == nil {
-                Toggle("Open guided calibration after setup", isOn: $calibrate)
-                Text("Place the Mac where it stays on your desk. The guide records three up/down pairs and checks a fourth. You can also start manually and calibrate later in Settings.")
+                Toggle("Set up automatic direction tracking", isOn: $calibrate)
+                Text("Leave your Mac on the desk for two round trips. The guide records a rise and a descent twice. You can also track manually and calibrate later in Settings.")
                   .font(.callout).foregroundStyle(Studio.muted)
               } else {
                 Label("Your saved desk profile is ready.", systemImage: "checkmark.circle")
@@ -81,10 +83,10 @@ struct DeskSetup: View {
         Spacer()
         Button {
           if step < 3 { advance(to: step + 1) }
-          else { m.completeSetup(position: choice, sit: sit, stand: stand, pauseIdle: pause, devices: devices, openCalibration: calibrate && m.online) }
+          else { m.completeSetup(position: choice, sit: sit, stand: stand, pauseIdle: pause, devices: devices, openCalibration: startCalibration) }
         } label: {
           HStack(spacing: 14) {
-            Text(step < 3 ? "Continue" : calibrate && m.online ? "Finish & open calibration" : "Finish setup")
+            Text(step < 3 ? "Continue" : startCalibration ? "Finish & open calibration" : "Finish setup")
             Image(systemName: step < 3 ? "arrow.right" : "checkmark").accessibilityHidden(true)
           }
         }.buttonStyle(DeskPill(kind: .primary)).keyboardShortcut(.defaultAction)

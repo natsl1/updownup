@@ -722,6 +722,80 @@ final class LifecycleTests: XCTestCase {
 }
 
 extension LifecycleTests {
+  func testFirstSetupLearnsDirectionFromTwoRoundTripsAndRetriesOnlyRejectedTrip() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sensor = Sensor()
+    let tracker = Tracker(directory: dir, testing: true, makeHardware: { sensor })
+    tracker.start()
+    defer { tracker.stop() }
+    let send = try XCTUnwrap(sensor.deliver)
+    var t = 100.0
+    send([Sample(t, Vector(0, 0, 1), nil, .other, .hardware)])
+    tracker.completeSetup(position: .sitting, sit: 30, stand: 5, pauseIdle: true, devices: [], openCalibration: true)
+    XCTAssertEqual(tracker.panel, .calibration)
+    tracker.beginCalibration()
+    XCTAssertEqual(tracker.calibrationMode.trips, 4)
+    let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("recordings/desk-trips")
+    func trip(_ id: String, capture: Bool = true) throws {
+      var frames = try CSV.load(clips.appendingPathComponent(id + ".csv"))
+      let base = t + 1.0 / 133 - frames[0].time
+      for i in frames.indices { frames[i].time += base }
+      t = try XCTUnwrap(frames.last?.time)
+      if capture { tracker.beginTrip() }
+      send(frames)
+      if capture { tracker.finishTrip() }
+    }
+    try trip("B")
+    try trip("B") // Wrong direction for the first descent.
+    XCTAssertEqual(tracker.calDirection, .down)
+    XCTAssertEqual(tracker.calibrationClips.count, 1)
+    XCTAssertFalse(tracker.calNote.isEmpty)
+    try trip("A")
+    try trip("C")
+    XCTAssertNil(try tracker.store.read(Profile.self, "profile.json"))
+    try trip("D")
+    XCTAssertFalse(tracker.calibrating)
+    let profile = try XCTUnwrap(tracker.store.read(Profile.self, "profile.json"))
+    XCTAssertTrue(profile.validForLiveDirection)
+    XCTAssertEqual(profile.up.count, 2)
+    XCTAssertEqual(profile.down.count, 2)
+    XCTAssertTrue(tracker.state.archive.completions.isEmpty)
+    let profileFile = dir.appendingPathComponent("profile.json")
+    let original = try Data(contentsOf: profileFile)
+    try trip("C", capture: false)
+    XCTAssertEqual(tracker.state.stable, .standing)
+    try trip("D", capture: false)
+    XCTAssertEqual(tracker.state.stable, .sitting)
+    XCTAssertEqual(tracker.state.archive.completions.count, 2)
+    XCTAssertEqual(tracker.state.archive.durations?.up.count, 1)
+    XCTAssertEqual(tracker.state.archive.durations?.down.count, 1)
+    XCTAssertEqual(try Data(contentsOf: profileFile), original)
+    let reopened = Tracker(directory: dir, testing: true, makeHardware: { Sensor() })
+    reopened.live()
+    XCTAssertEqual(reopened.detector.profile?.created, profile.created)
+    XCTAssertEqual(reopened.state.archive.completions.count, 2)
+    reopened.stop()
+  }
+
+  func testOptionalPresetCalibrationStillRequiresIndependentFourthPair() throws {
+    let demo = try CalibrationEngine.demoProfile()
+    var examples: [Signature] = []
+    for (up, down) in zip(demo.up, demo.down) {
+      examples += [up, down]
+      XCTAssertNil(try CalibrationMode.presets.profile(for: examples))
+    }
+    let validation = try [0, 900].map { offset in
+      try CalibrationEngine.signature((0..<900).map { Synthetic.sample(index: $0 + offset, start: 0) })
+    }
+    XCTAssertNil(try CalibrationMode.presets.profile(for: examples + [validation[0]]))
+    XCTAssertThrowsError(try CalibrationMode.presets.profile(for: examples + [validation[0], validation[0]]))
+    let saved = try XCTUnwrap(CalibrationMode.presets.profile(for: examples + validation))
+    XCTAssertTrue(saved.wellFormed)
+    XCTAssertFalse(saved.validForLiveDirection)
+  }
+
   func testCancelledCalibrationKeepsOriginalProfileDuringCaptureAndAfterRestart() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

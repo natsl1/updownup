@@ -2,7 +2,7 @@
 
 For an existing direction-only profile, use the [direction preview and edge-case protocol](motion-checks.ko.md) without recalibrating. The full-preset evaluation below uses a separately validated profile.
 
-Start with the same MacBook placement, sitting preset, standing preset and load used throughout the experiment. Keep detection sensitivity at **1.00×** for the standard offline evaluator. Complete three training pairs and one validation pair in Calibration. Leave at least one second of quiet before and after each movement. Store the profile before collecting evaluation data. A failed profile is a feasibility result worth retaining along with those raw clips.
+Start with the same MacBook placement, sitting preset, standing preset and load used throughout the experiment. Keep detection sensitivity at **1.00×** for the standard offline evaluator. Choose **Exact presets** in Calibration and complete three training pairs and one validation pair. Leave at least one second of quiet before and after each movement. Store the profile before collecting evaluation data. A failed profile is a feasibility result worth retaining along with those raw clips.
 
 ## Capture independent evidence
 
