@@ -4,11 +4,13 @@ A local macOS menu bar app for a motorized standing desk. It reads the MacBook's
 
 ## Install on macOS
 
-1. [Download updownup.pkg for Apple Silicon](https://github.com/natsl1/updownup/releases/download/v0.1.0/updownup.pkg). Requires macOS 14 or later.
-2. Double-click the package and install for the current user. Open `~/Applications/updownup.app` in Finder.
+1. [Download updownup.dmg for Apple Silicon](https://github.com/natsl1/updownup/releases/download/v0.1.0/updownup.dmg). Requires macOS 14 or later.
+2. Open the DMG and drag the meerkat icon onto **Applications**. Eject the disk image, then open **updownup** from Applications. If you already installed the per-user package, quit updownup and drag the new app into `~/Applications` to replace that copy.
 3. Choose your desk accessories in the setup assistant. Set your starting position, then calibrate for automatic detection or use the menu bar controls manually.
 
-This first package uses local ad-hoc app signing and has no Apple notarization. Gatekeeper may block the downloaded installer. You can also [build the app from source](#build-and-test). The [release page](https://github.com/natsl1/updownup/releases/tag/v0.1.0) includes the installer checksum.
+The app uses ad-hoc signing and has no Apple notarization. Gatekeeper may block the first launch. The [release page](https://github.com/natsl1/updownup/releases/tag/v0.1.0) includes checksums and the per-user PKG. You can also [build from source](#build-and-test).
+
+![Drag the meerkat app to the Applications folder in the desert installer window](docs/screenshots/installer.jpg)
 
 ![Today showing the meerkat, current session and manual position controls](docs/screenshots/today.png)
 
@@ -42,6 +44,11 @@ Use an Apple Silicon Mac with Xcode or a Swift 5.9+ toolchain and a macOS 14+ SD
 
 ```sh
 swift test
+
+# One-time setup for building the DMG
+python3 -m venv .build/dmg-tools
+.build/dmg-tools/bin/pip install dmgbuild==1.6.7
+
 ./scripts/package.sh
 open dist/updownup.dmg
 ```
