@@ -772,3 +772,70 @@ extension LifecycleTests {
     XCTAssertEqual(tracker.source, .replay)
   }
 }
+
+extension LifecycleTests {
+  func testSupportArchiveIncludesOnlyOptInRelativeMotionAndRecentDiagnostics() throws {
+    let fm = FileManager.default
+    let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: dir) }
+    let sensor = Sensor()
+    let tracker = Tracker(directory: dir, testing: true, makeHardware: { sensor })
+    tracker.live()
+    let deliver = try XCTUnwrap(sensor.deliver)
+    let sample = Sample(987654321, Vector(0, 0, 1), Vector(1, 2, 3), .other, .hardware)
+    deliver([sample])
+
+    let archive = dir.appendingPathComponent("bug report.zip")
+    func extract(_ name: String) throws -> URL {
+      try tracker.bugReport().write(to: archive)
+      let folder = dir.appendingPathComponent(name)
+      let zip = Process()
+      zip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+      zip.arguments = ["-q", archive.path, "-d", folder.path]
+      try zip.run()
+      zip.waitUntilExit()
+      XCTAssertEqual(zip.terminationStatus, 0)
+      return folder
+    }
+
+    let without = try extract("without motion")
+    XCTAssertEqual(try fm.contentsOfDirectory(atPath: without.path), ["diagnostics.txt"])
+    tracker.bugMotion.start(source: tracker.sourceTitle, at: ProcessInfo.processInfo.systemUptime - 1)
+    var second = sample
+    second.time += 0.05
+    deliver([sample, second])
+    tracker.correct(.standing)
+    tracker.toggleTracking()
+    XCTAssertFalse(tracker.bugMotion.recording)
+    let withMotion = try extract("with motion")
+    XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: withMotion.path)), ["diagnostics.txt", "motion.csv"])
+    let data = try CSV.load(withMotion.appendingPathComponent("motion.csv"))
+    XCTAssertEqual(data.count, 2)
+    XCTAssertEqual(data.first?.time, 0)
+    XCTAssertEqual(try XCTUnwrap(data.last?.time), 0.05, accuracy: 0.000001)
+    XCTAssertEqual(data.last?.gyro, sample.gyro)
+    let log = try String(contentsOf: withMotion.appendingPathComponent("diagnostics.txt"), encoding: .utf8)
+    XCTAssertTrue(log.contains("Manual position: Standing"))
+    XCTAssertTrue(log.contains("Tracking paused"))
+    XCTAssertFalse(log.contains(dir.path))
+    XCTAssertFalse(log.contains("987654321"))
+  }
+
+  func testSupportMotionStopsAtDeadlineOrClockDiscontinuity() {
+    let motion = BugMotion()
+    let frame = Sample(500, Vector(0, 0, 1), nil, .other, .hardware)
+    motion.start(source: "Test", at: 12)
+    motion.append(frame, uptime: 11)
+    XCTAssertTrue(motion.samples.isEmpty)
+    motion.append(frame, uptime: 12)
+    motion.append(frame, uptime: 13)
+    XCTAssertFalse(motion.recording)
+    XCTAssertEqual(motion.samples.count, 1)
+    motion.start(source: "Test", at: 20)
+    motion.expire(at: 50)
+    motion.append(frame, uptime: 51)
+    XCTAssertFalse(motion.recording)
+    XCTAssertTrue(motion.samples.isEmpty)
+  }
+}

@@ -79,6 +79,12 @@ final class Tracker: ObservableObject {
   @Published private(set) var flight: DeskFlight?
   var onTick: (() -> Void)?
   var displaySignals = false
+  let bugMotion = BugMotion()
+  private(set) var reportLog: [(time: Double, message: String)] = []
+  private func logEvent(_ message: String, at time: Double = ProcessInfo.processInfo.systemUptime) {
+    if reportLog.count == 60 { reportLog.removeFirst() }
+    reportLog.append((time, message))
+  }
   let store: SessionStore
   private lazy var demoProfile = try? CalibrationEngine.demoProfile()
   private var liveProfile: Profile?, liveArchive = Archive(),
@@ -344,6 +350,8 @@ final class Tracker: ObservableObject {
   }
   private func switchSource(_ next: SensorProvider, origin: Origin, replayReference: Profile? = nil)
   {
+    bugMotion.stop()
+    logEvent("Source selected: \(next.source.rawValue)")
     cancelImport()
     if raw != nil { finishRecording() }
     if source == .hardware {
@@ -412,6 +420,8 @@ final class Tracker: ObservableObject {
   }
   func toggleTracking() {
     let pause = !trackingPaused
+    logEvent(pause ? "Tracking paused" : "Tracking resumed")
+    bugMotion.stop()
     if pause {
       tick()
       cancelImport()
@@ -446,6 +456,12 @@ final class Tracker: ObservableObject {
   }
 
   private func lost(_ reason: String) {
+    bugMotion.stop()
+    switch reason {
+    case "Desk accessory disconnected", "Monitoring paused", "Sample stream stalled": logEvent(reason)
+    case _ where reason.contains("No readable accelerometer"): logEvent("No readable accelerometer")
+    default: logEvent("Sensor stream ended")
+    }
     online = false
     status = reason
     invalidate(keepPosition: source == .hardware)
@@ -472,6 +488,7 @@ final class Tracker: ObservableObject {
   }
   private func receive(_ frames: [Sample]) {
     guard !frames.isEmpty else { return }
+    if !online { logEvent("Sensor stream started") }
     if source == .replay && replayStart == nil { replayStart = frames[0].time }
     online = true
     status = "Receiving samples"
@@ -484,6 +501,10 @@ final class Tracker: ObservableObject {
           cancelCalibration(keepPosition: source == .hardware)
           calNote = "The sensor stream skipped samples. Restart calibration."
         }
+      }
+      let sampleUptime = lastDelivery - (frames[frames.count - 1].time - sample.time)
+      if bugMotion.recording {
+        bugMotion.append(sample, uptime: sampleUptime)
       }
       lastSampleTime = sample.time
       if rateCount == 0 { rateStart = sample.time }
@@ -513,8 +534,8 @@ final class Tracker: ObservableObject {
         if chart.count > 32 { chart.removeFirst(chart.count - 32) }
       }
       let previousDisplay = displayedPosition
-      let sampleUptime = lastDelivery - (frames[frames.count - 1].time - sample.time)
       if let e = detector.consume(f) {
+        logEvent("\(e.type.rawValue) · \(e.reason) · confidence \(e.confidence)", at: sampleUptime)
         events.insert(e, at: 0)
         if events.count > 25 { events.removeLast() }
         if !calibrating, let profile = detector.profile {
@@ -551,6 +572,7 @@ final class Tracker: ObservableObject {
         flight = nil
       }
       if previousDisplay != displayedPosition {
+        logEvent("Position: \(positionTitle)", at: sampleUptime)
         if upwardPreview != nil { menuBreak = nil }
         objectWillChange.send()
         onTick?()
@@ -565,6 +587,7 @@ final class Tracker: ObservableObject {
   func tick(at now: Date = Date(), uptime monotonic: Double = ProcessInfo.processInfo.systemUptime,
             idleSeconds: Double = CGEventSource.secondsSinceLastEventType(
               .combinedSessionState, eventType: CGEventType(rawValue: UInt32.max)!)) {
+    bugMotion.expire(at: monotonic)
     let previousSecond = Int(state.elapsed)
     let previousActivity = activity
     let dt = monotonic - lastTick
@@ -584,6 +607,7 @@ final class Tracker: ObservableObject {
         state.account(from: lastDate, to: now, activity: current, pauseIdle: settings.pauseIdle)
       }
     }
+    if activity != current { logEvent("Activity: \(current.rawValue)", at: monotonic) }
     activity = current
     updateRestAnimation(at: monotonic)
     lastTick = monotonic
@@ -639,6 +663,7 @@ final class Tracker: ObservableObject {
     guard !trackingPaused && !awayFromDesk else { return }
     let previous = state.stable
     state.set(p)
+    logEvent("Manual position: \(p.rawValue)")
     updateFlight(from: previous, detected: false)
     reminder.reset()
     notice = ""
