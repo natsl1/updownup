@@ -86,8 +86,8 @@ struct DeskPreferences: View {
           Text("🍪").font(.title).frame(width: 46, height: 46)
             .background(.white.opacity(0.75), in: Circle()).accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 4) {
-            Text("미어캣에게 간식 사주기").font(.headline).foregroundStyle(Studio.ink)
-            Text("미어캣과 함께해 주셔서 감사해요. 보내주신 간식은 updownup 개발에 보탬이 됩니다.")
+            Text("Buy the meerkat a snack").font(.headline).foregroundStyle(Studio.ink)
+            Text("Thanks for keeping the meerkat company! Your support helps me keep building updownup.")
               .font(.callout).foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
           }
           Spacer(minLength: 4)

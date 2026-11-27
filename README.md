@@ -4,11 +4,21 @@ A local macOS menu bar app for a motorized standing desk. It reads the MacBook's
 
 ## Install on macOS
 
-1. [Download updownup.dmg for Apple Silicon](https://github.com/natsl1/updownup/releases/download/v0.1.0/updownup.dmg). Requires macOS 14 or later.
+1. [Download updownup.dmg for Apple Silicon](https://github.com/natsl1/updownup/releases/download/v0.1.1/updownup.dmg). Requires macOS 14 or later.
 2. Open the DMG and drag the meerkat icon onto **Applications**. Eject the disk image, then open **updownup** from Applications. If you already installed the per-user package, quit updownup and drag the new app into `~/Applications` to replace that copy.
 3. Choose your desk accessories in the setup assistant. Set your starting position, then calibrate for automatic detection or use the menu bar controls manually.
 
-The app uses ad-hoc signing and has no Apple notarization. Gatekeeper may block the first launch. The [release page](https://github.com/natsl1/updownup/releases/tag/v0.1.0) includes checksums and the per-user PKG. You can also [build from source](#build-and-test).
+### If macOS blocks the first launch
+
+updownup is ad-hoc signed and has no Apple notarization. If macOS says it cannot verify the developer or check the app for malware, use these steps only if you trust the copy you downloaded from the official updownup release.
+
+1. In Finder, double-click the installed **updownup** app once, then dismiss the warning.
+2. Open **System Settings → Privacy & Security**. Scroll to **Security**, find the message naming **updownup**, and click **Open Anyway**.
+3. Authenticate if prompted, then confirm **Open**. macOS remembers this choice for this copy of updownup.
+
+If macOS reports that the app is damaged or will harm your computer, stop and discard that copy. [Apple’s guide to opening Mac apps](https://support.apple.com/en-us/102445)
+
+The [release page](https://github.com/natsl1/updownup/releases/tag/v0.1.1) includes checksums and the per-user PKG. You can also [build from source](#build-and-test).
 
 ![Drag the meerkat app to the Applications folder in the desert installer window](docs/screenshots/installer.jpg)
 
@@ -116,7 +126,7 @@ If diagnostics reports no samples, use **Reconnect sensors**, then run the eight
 
 ## Support updownup
 
-[🍪 미어캣에게 간식 사주기](https://buymeacoffee.com/updownup) · Buy the meerkat a snack.
+[🍪 Buy the meerkat a snack](https://buymeacoffee.com/updownup)
 
 ## License and sample data
 
