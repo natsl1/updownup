@@ -16,7 +16,21 @@ Open the DMG, drag **updownup** to **Applications**, then open the installed app
 
 ## How it works
 
-Keep your MacBook on the moving desk. During setup, raise and lower the desk twice so updownup can learn both directions from the built-in sensors. A confirmed rise starts the standing timer and a confirmed descent starts the sitting timer. An unclear movement keeps the current position and timer. Automatic detection has been tested on an M5 Pro MacBook Pro.
+Keep your MacBook on the moving desk. Raise and lower the desk twice during setup so updownup can learn what each direction feels like. Automatic detection has been tested on an M5 Pro MacBook Pro.
+
+```mermaid
+flowchart TD
+    A["Desk moves with the MacBook"] --> B["Compare start, braking and travel time<br/>with your saved movements"]
+    B -->|Rise matches| C["Start standing timer"]
+    B -->|Descent matches| D["Start sitting timer"]
+    B -->|Unclear| E["Keep posture and timer"]
+```
+
+## Break reminders
+
+![ACSM suggests getting up about every 30 minutes to stretch or walk. updownup pairs that reminder with an adjustable five-minute standing or moving break.](docs/images/desk-break.svg)
+
+Change either interval or preview the menu bar reminder in **Settings → Break reminders**. [American College of Sports Medicine · Sit Less. Move More. (PDF)](https://www.exerciseismedicine.org/wp-content/uploads/2021/04/EIM_Rx-for-Health_Sit-Less-Move-More.pdf)
 
 ## Report a bug
 

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="220" viewBox="0 0 720 220" role="img" aria-labelledby="title description">
+  <title id="title">When to take a desk break</title>
+  <desc id="description">The American College of Sports Medicine suggests getting up roughly every 30 minutes to stretch or walk. In updownup the default break lasts five minutes. Both reminder intervals are adjustable.</desc>
+  <rect x="1" y="1" width="718" height="218" rx="20" fill="#fffcf5" stroke="#c8d4c8" stroke-width="2"/>
+  <g font-family="system-ui, Helvetica, Arial, sans-serif">
+    <g fill="#294c40">
+      <text x="26" y="37" font-size="17" font-weight="650">ACSM guidance</text>
+      <text x="26" y="83" font-size="33" font-weight="740">Every 30 min or so</text>
+      <text x="26" y="115" font-size="18">Get up from your desk.</text>
+      <text x="26" y="140" font-size="18">Stretch or take a short walk.</text>
+    </g>
+    <line x1="365" y1="23" x2="365" y2="147" stroke="#d8dfd4"/>
+    <g fill="#31574b">
+      <text x="392" y="37" font-size="17" font-weight="650">updownup break length</text>
+      <text x="392" y="83" font-size="35" font-weight="740">5 min</text>
+      <text x="392" y="115" font-size="18">Stand or move for five minutes</text>
+      <text x="392" y="140" font-size="18">by default. Adjust in Settings.</text>
+    </g>
+    <!-- Six equal five-minute segments sitting, then one standing or moving. -->
+    <path d="M32 171H595" fill="none" stroke="#65608c" stroke-width="12" stroke-linecap="round"/>
+    <path d="M605 171H688" fill="none" stroke="#43876f" stroke-width="12" stroke-linecap="round"/>
+    <path d="M121 165v12m96-12v12m95-12v12m96-12v12m95-12v12" stroke="#fffcf5" stroke-width="2"/>
+    <text x="26" y="201" font-size="15" fill="#504e6e" font-weight="600">Sitting</text>
+    <text x="694" y="201" text-anchor="end" font-size="15" fill="#31574b" font-weight="600">Standing or moving</text>
+  </g>
+</svg>
