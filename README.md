@@ -28,6 +28,8 @@ flowchart TD
 
 ## Break reminders
 
+<img src="docs/screenshots/stand-break.gif" width="400" alt="The walking meerkat stretches once as the Stand break badge and a short reminder bubble appear. It resumes walking, the bubble fades, and the sitting timer returns.">
+
 ![ACSM suggests getting up about every 30 minutes to stretch or walk. updownup pairs that reminder with an adjustable five-minute standing or moving break.](docs/images/desk-break.svg)
 
 Change either interval or preview the menu bar reminder in **Settings → Break reminders**. [American College of Sports Medicine · Sit Less. Move More. (PDF)](https://www.exerciseismedicine.org/wp-content/uploads/2021/04/EIM_Rx-for-Health_Sit-Less-Move-More.pdf)
