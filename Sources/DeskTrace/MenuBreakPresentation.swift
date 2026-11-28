@@ -2,13 +2,15 @@ import AppKit
 import QuartzCore
 
 /// Both the scheduled reminder and Settings preview use the reminder's monotonic start time.
-struct StandBreakCue {
+struct MenuBreakCue {
   static let bubbleDuration = 5.0
+  let invitesSitting: Bool
   let start: Double
   let age: Double
 
   init?(_ reminder: Tracker.MenuBreak?, at time: Double) {
-    guard let reminder, reminder.position == .sitting, time >= reminder.started, time < reminder.expires else { return nil }
+    guard let reminder, reminder.position.confirmed, time >= reminder.started, time < reminder.expires else { return nil }
+    invitesSitting = reminder.position == .standing
     start = reminder.started
     age = time - start
   }
@@ -16,6 +18,7 @@ struct StandBreakCue {
   var showsBubble: Bool { age < Self.bubbleDuration }
 
   var stretch: Int {
+    guard !invitesSitting else { return 0 }
     let frames = [0, 1, 3, 5, 6, 6, 5, 3, 1]
     let index = Int(age / 0.2)
     return frames.indices.contains(index) ? frames[index] : 0
@@ -33,7 +36,7 @@ struct StandBreakCue {
   }
 }
 
-enum StandBreakColors {
+enum MenuBreakColors {
   private static func adaptive(light: UInt32, dark: UInt32) -> NSColor {
     NSColor(name: nil) { appearance in
       let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
@@ -54,7 +57,7 @@ private final class CueLabel: NSTextField {
   override var allowsVibrancy: Bool { false }
 
   override func draw(_ dirtyRect: NSRect) {
-    StandBreakColors.badge.setFill()
+    MenuBreakColors.badge.setFill()
     NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
     super.draw(dirtyRect)
   }
@@ -85,15 +88,15 @@ private final class CueBubble: NSView {
       path.appendArc(from: corner, to: next, radius: radius)
     }
     path.close()
-    StandBreakColors.surface.setFill()
+    MenuBreakColors.surface.setFill()
     path.fill()
-    StandBreakColors.edge.setStroke()
+    MenuBreakColors.edge.setStroke()
     path.lineWidth = 1
     path.stroke()
   }
 }
 
-final class StandBreakPresentation {
+final class MenuBreakPresentation {
   private let label = CueLabel(labelWithString: "")
   private var panel: NSPanel?
   private var start: Double?
@@ -106,7 +109,7 @@ final class StandBreakPresentation {
     button.addSubview(label)
   }
 
-  func update(_ cue: StandBreakCue?, button: NSStatusBarButton, reduced: Bool, controlsOpen: Bool) {
+  func update(_ cue: MenuBreakCue?, button: NSStatusBarButton, reduced: Bool, controlsOpen: Bool) {
     guard let cue else {
       if start != nil {
         label.isHidden = true
@@ -116,12 +119,12 @@ final class StandBreakPresentation {
       }
       return
     }
-    if start != cue.start || reducedMotion != reduced {
+    if start != cue.start || reducedMotion != reduced || label.stringValue != button.title.trimmingCharacters(in: .whitespaces) {
       start = cue.start
       reducedMotion = reduced
       label.font = button.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
       label.stringValue = button.title.trimmingCharacters(in: .whitespaces)
-      label.textColor = StandBreakColors.badgeText
+      label.textColor = MenuBreakColors.badgeText
       label.alignment = .center
       label.isHidden = false
       label.layer?.removeAnimation(forKey: "breakFade")
@@ -143,13 +146,13 @@ final class StandBreakPresentation {
     panel = nil
   }
 
-  private func showBubble(_ cue: StandBreakCue, button: NSStatusBarButton, reduced: Bool) {
+  private func showBubble(_ cue: MenuBreakCue, button: NSStatusBarButton, reduced: Bool) {
     guard let window = button.window, let screen = window.screen else { return }
     let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
     guard anchor.intersects(screen.frame) else { return }
-    let text = NSTextField(labelWithString: "Time to stand and stretch")
+    let text = NSTextField(labelWithString: cue.invitesSitting ? "Take a seat when you’re ready" : "Time to stand and stretch")
     text.font = .systemFont(ofSize: 13, weight: .medium)
-    text.textColor = StandBreakColors.text
+    text.textColor = MenuBreakColors.text
     text.sizeToFit()
     let width = text.frame.width + 52, height: CGFloat = 44
     let x = min(max(anchor.midX - width / 2, screen.frame.minX + 6), screen.frame.maxX - width - 6).rounded()
@@ -166,8 +169,8 @@ final class StandBreakPresentation {
     bubble.tip = min(max(anchor.midX - x, 22), width - 22)
     bubble.wantsLayer = true
     let symbol = NSImageView(frame: NSRect(x: 13, y: (height - 6 - 16) / 2, width: 16, height: 16))
-    symbol.image = NSImage(systemSymbolName: "arrow.up.circle.fill", accessibilityDescription: nil)
-    symbol.contentTintColor = StandBreakColors.accent
+    symbol.image = NSImage(systemSymbolName: cue.invitesSitting ? "arrow.down.circle.fill" : "arrow.up.circle.fill", accessibilityDescription: nil)
+    symbol.contentTintColor = MenuBreakColors.accent
     symbol.setAccessibilityElement(false)
     bubble.addSubview(symbol)
     text.setFrameOrigin(NSPoint(x: 35, y: ((height - 6 - text.frame.height) / 2).rounded()))
@@ -176,7 +179,7 @@ final class StandBreakPresentation {
     panel.setFrame(frame, display: true)
     self.panel = panel
     if !reduced, let layer = bubble.layer {
-      cue.fade(layer, duration: StandBreakCue.bubbleDuration)
+      cue.fade(layer, duration: MenuBreakCue.bubbleDuration)
       let drop = CABasicAnimation(keyPath: "transform.translation.y")
       drop.fromValue = 3
       drop.toValue = 0

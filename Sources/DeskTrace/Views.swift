@@ -44,7 +44,7 @@ struct SessionCard: View {
       if let elapsed = m.displayedElapsed {
         Text(clockText(elapsed))
           .font(.system(size: 45, weight: .bold, design: .rounded)).monospacedDigit()
-        if m.state.stable.confirmed {
+        if m.settings.notifications && m.state.stable.confirmed {
           let total = max(1, elapsed + m.remaining)
           let fraction = min(1, max(0, elapsed / total))
           GeometryReader { bounds in
@@ -64,7 +64,7 @@ struct SessionCard: View {
         Label("Away · No recent input", systemImage: "pause.fill")
       } else if m.activity == .locked || m.activity == .sleeping {
         Label("Paused · " + m.activity.rawValue, systemImage: "pause.fill")
-      } else if m.displayedElapsed != nil {
+      } else if m.settings.notifications && m.displayedElapsed != nil {
         Text("Next reminder in " + clockText(m.remaining)).monospacedDigit()
       }
     }.font(.subheadline)

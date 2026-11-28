@@ -5,7 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
   var item: NSStatusItem!, model: Tracker!, window: NSWindow?
   private var menuSprite: MenuSpriteView?
-  private var breakPresentation: StandBreakPresentation?
+  private var breakPresentation: MenuBreakPresentation?
   private let quickControls = NSPopover()
   private var localDismissal: Any?, outsideDismissal: Any?
   private var statusMenu: NSMenu?
@@ -63,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     item.button?.imagePosition = .imageLeading
     if let button = item.button {
       menuSprite = MenuSpriteView(button: button)
-      breakPresentation = StandBreakPresentation(button: button)
+      breakPresentation = MenuBreakPresentation(button: button)
     }
     model.onTick = { [weak self] in self?.refresh() }
     model.start(demo: args.contains("--demo"))
@@ -125,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let state = model.trackingPaused || away ? model.menuState : mark + arrow + model.positionTitle
     let elapsed = away || model.trackingPaused ? "" : (model.displayedElapsed.map { clockText($0, padMinutes: true) } ?? "")
     let visibleBreak = model.visibleMenuBreak(at: time)
-    let cue = StandBreakCue(visibleBreak, at: time)
+    let cue = MenuBreakCue(visibleBreak, at: time)
     let hint = visibleBreak?.title
     let title = hint ?? (elapsed.isEmpty ? state : state + "  ·  " + elapsed)
     let titleChanged = title != titleText

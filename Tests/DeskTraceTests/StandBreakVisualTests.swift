@@ -1,4 +1,5 @@
 import AppKit
+import DeskCore
 import XCTest
 @testable import DeskTrace
 
@@ -12,12 +13,12 @@ final class StandBreakVisualTests: XCTestCase {
     let low = FlightPose(height: 0)
     let reminder = Tracker.MenuBreak(position: .sitting, message: "Stand up", at: 10)
     func update(at time: Double) {
-      let reach = StandBreakCue(reminder, at: time)?.stretch ?? 0
+      let reach = MenuBreakCue(reminder, at: time)?.stretch ?? 0
       view.update(pose: low, still: false, time: time, stretch: reach)
     }
     update(at: 9.83)
     update(at: 10.43)
-    let reach = try XCTUnwrap(StandBreakCue(reminder, at: 10.43)).stretch
+    let reach = try XCTUnwrap(MenuBreakCue(reminder, at: 10.43)).stretch
     XCTAssertEqual(Meerkat.MenuFrame(pose: low, tick: 52, stretch: reach).movement, .walk(4))
     update(at: 11.83)
     let resumed = try XCTUnwrap(sprite.animation(forKey: "gait"))
@@ -39,7 +40,7 @@ extension StandBreakVisualTests {
     for name in [NSAppearance.Name.aqua, .darkAqua] {
       let appearance = try XCTUnwrap(NSAppearance(named: name))
       appearance.performAsCurrentDrawingAppearance {
-        for (ink, fill) in [(StandBreakColors.badgeText, StandBreakColors.badge), (StandBreakColors.text, StandBreakColors.surface)] {
+        for (ink, fill) in [(MenuBreakColors.badgeText, MenuBreakColors.badge), (MenuBreakColors.text, MenuBreakColors.surface)] {
           do {
             let a = try luminance(ink), b = try luminance(fill)
             XCTAssertGreaterThan((max(a, b) + 0.05) / (min(a, b) + 0.05), 7)
@@ -68,8 +69,50 @@ extension StandBreakVisualTests {
       return sprite.position.x
     }
     let normalX = spriteX(100)
-    app.model.previewStandBreak(at: 101)
+    app.model.previewBreak(after: .sitting, at: 101)
     XCTAssertEqual(spriteX(102), normalX, accuracy: 0.5)
     XCTAssertEqual(spriteX(113), normalX, accuracy: 0.5)
+  }
+}
+
+extension StandBreakVisualTests {
+  @MainActor func testSitPreviewShowsBubbleAndTurningRemindersOffDismissesIt() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tracker = Tracker(directory: dir, testing: true)
+    tracker.correct(.standing)
+    let app = AppDelegate()
+    app.model = tracker
+    app.item = NSStatusBar.system.statusItem(withLength: 170)
+    defer { NSStatusBar.system.removeStatusItem(app.item) }
+    let button = try XCTUnwrap(app.item.button)
+    let presentation = MenuBreakPresentation(button: button)
+    defer { presentation.dismissBubble(); tracker.onTick = nil }
+    let prior = Set(NSApp.windows.map(ObjectIdentifier.init))
+    tracker.onTick = {
+      app.refresh(at: 101)
+      presentation.update(MenuBreakCue(tracker.visibleMenuBreak(at: 101), at: 101), button: button, reduced: true, controlsOpen: false)
+    }
+    let elapsed = tracker.state.elapsed, remaining = tracker.remaining
+    tracker.previewBreak(after: .standing, at: 100)
+    XCTAssertTrue(button.title.contains("Sit break"))
+    let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? NSPanel }.first { $0.isVisible && !prior.contains(ObjectIdentifier($0)) })
+    XCTAssertEqual(panel.contentView?.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.first, "Take a seat when you’re ready")
+    tracker.settings.notifications = false
+    XCTAssertFalse(panel.isVisible)
+    XCTAssertNil(tracker.visibleMenuBreak(at: 101))
+    XCTAssertEqual(tracker.state.elapsed, elapsed)
+    XCTAssertEqual(tracker.remaining, remaining)
+    XCTAssertFalse(Tracker(directory: dir, testing: true).settings.notifications)
+  }
+
+  func testNewIdleDefaultStartsAwayAtTwoMinutesAndKeepsSavedTimeouts() {
+    let timeout = Preferences().idleMinutes
+    XCTAssertEqual(timeout, 2)
+    XCTAssertEqual(ActivityMonitor.state(idleSeconds: 119.9, threshold: timeout, locked: false, sleeping: false), .active)
+    XCTAssertEqual(ActivityMonitor.state(idleSeconds: 120, threshold: timeout, locked: false, sleeping: false), .idle)
+    var saved = Preferences()
+    saved.idleMinutes = 5
+    XCTAssertEqual(saved.withinControlRanges().idleMinutes, 5)
   }
 }

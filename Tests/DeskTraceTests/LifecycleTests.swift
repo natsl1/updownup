@@ -409,13 +409,13 @@ final class LifecycleTests: XCTestCase {
       func tick(_ second: Int, idle: Double) {
         tracker.tick(at: start.addingTimeInterval(Double(second)), uptime: uptime + Double(second), idleSeconds: idle)
       }
-      tick(0, idle: 254)
-      for second in 1...45 { tick(second, idle: Double(254 + second)) }
+      tick(0, idle: 74)
+      for second in 1...45 { tick(second, idle: Double(74 + second)) }
       tracker.snooze()
       let before = tracker.state.elapsed
       let previous = try XCTUnwrap(tracker.state.archive.intervals.last?.session)
-      tick(46, idle: 300)
-      tick(47, idle: 301)
+      tick(46, idle: 120)
+      tick(47, idle: 121)
       XCTAssertTrue(tracker.isAway)
       XCTAssertEqual(delegate.item.button?.title, " Away")
       XCTAssertEqual(tracker.state.elapsed, before)
@@ -501,7 +501,7 @@ final class LifecycleTests: XCTestCase {
     XCTAssertTrue(button.title.contains("01:00"))
     tracker.correct(.standing)
     XCTAssertNil(tracker.menuBreak)
-    tracker.previewStandBreak()
+    tracker.previewBreak(after: .sitting)
     reachBreak()
     let second = try XCTUnwrap(tracker.menuBreak)
     app.refresh(at: second.expires - 1)
@@ -513,13 +513,13 @@ final class LifecycleTests: XCTestCase {
     tracker.correct(.sitting)
     reachBreak()
     XCTAssertNil(tracker.menuBreak)
-    XCTAssertFalse(tracker.notice.isEmpty)
+    XCTAssertTrue(tracker.notice.isEmpty)
   }
 
   func testStandBreakStretchPlaysOnceWhileTheBubbleHasItsOwnShorterLifetime() throws {
     let reminder = Tracker.MenuBreak(position: .sitting, message: "Stand up", at: 100)
-    func cue(_ age: Double) throws -> StandBreakCue {
-      try XCTUnwrap(StandBreakCue(reminder, at: 100 + age))
+    func cue(_ age: Double) throws -> MenuBreakCue {
+      try XCTUnwrap(MenuBreakCue(reminder, at: 100 + age))
     }
     let reaches = try (0..<16).map { try cue(Double($0) / 4).stretch }
     XCTAssertEqual(reaches.first, 0)
@@ -530,8 +530,11 @@ final class LifecycleTests: XCTestCase {
     XCTAssertEqual(try cue(10).stretch, 0)
     XCTAssertTrue(try cue(4.99).showsBubble)
     XCTAssertFalse(try cue(5).showsBubble)
-    XCTAssertNil(StandBreakCue(reminder, at: 112))
-    XCTAssertNil(StandBreakCue(.init(position: .standing, message: "Sit break", at: 100), at: 101))
+    XCTAssertNil(MenuBreakCue(reminder, at: 112))
+    let sit = try XCTUnwrap(MenuBreakCue(.init(position: .standing, message: "Sit break", at: 100), at: 101))
+    XCTAssertTrue(sit.showsBubble)
+    XCTAssertTrue(sit.invitesSitting)
+    XCTAssertEqual(sit.stretch, 0)
   }
 
   @MainActor func testStandBreakBubbleIsAnchoredPassiveAndShownOnce() throws {
@@ -539,10 +542,10 @@ final class LifecycleTests: XCTestCase {
     defer { NSStatusBar.system.removeStatusItem(item) }
     let button = try XCTUnwrap(item.button)
     button.attributedTitle = NSAttributedString(string: " ↑  Stand break", attributes: [.font: NSFont.menuBarFont(ofSize: 11)])
-    let presentation = StandBreakPresentation(button: button)
+    let presentation = MenuBreakPresentation(button: button)
     let reminder = Tracker.MenuBreak(position: .sitting, message: "Stand up", at: 100)
     func update(at time: Double, reduced: Bool = false) {
-      presentation.update(StandBreakCue(reminder, at: time), button: button, reduced: reduced, controlsOpen: false)
+      presentation.update(MenuBreakCue(reminder, at: time), button: button, reduced: reduced, controlsOpen: false)
     }
     let prior = Set(NSApp.windows.map(ObjectIdentifier.init))
     update(at: 100)
@@ -592,7 +595,7 @@ final class LifecycleTests: XCTestCase {
     tracker.onTick = { app.refresh(at: time) }
     defer { tracker.onTick = nil }
     for _ in 0..<2 {
-      tracker.previewStandBreak(at: time)
+      tracker.previewBreak(after: .sitting, at: time)
       XCTAssertEqual(button.title.trimmingCharacters(in: .whitespaces), "↑  Stand break")
       XCTAssertEqual(button.toolTip, "Stand break preview")
       time += 10
@@ -717,6 +720,7 @@ final class LifecycleTests: XCTestCase {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let tracker = Tracker(directory: dir, testing: true)
+    tracker.settings.idleMinutes = 5
     tracker.correct(.sitting)
     let start = Date(), uptime = ProcessInfo.processInfo.systemUptime
     func tick(_ second: Int, idle: Double) {

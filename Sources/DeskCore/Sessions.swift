@@ -29,7 +29,7 @@ package struct Preferences: Codable {
     get { deskDevices ?? deskAccessory.map { [$0] } ?? [] }
     set { deskDevices = newValue; deskAccessory = nil }
   }
-  package var sitMinutes = 30, standMinutes = 5, idleMinutes = 5
+  package var sitMinutes = 30, standMinutes = 5, idleMinutes = 2
   package var trackingPaused: Bool?
   package var finishedSetup: Bool?
   package var pauseIdle = true, notifications = true

@@ -43,7 +43,11 @@ final class Tracker: ObservableObject {
   private(set) var needsSetup = false
   @Published var settings = Preferences() {
     didSet {
-      if !settings.notifications { menuBreak = nil }
+      if oldValue.notifications && !settings.notifications {
+        breakPreview = nil
+        notice = ""
+        onTick?()
+      }
       persistSettings()
     }
   }
@@ -70,15 +74,15 @@ final class Tracker: ObservableObject {
     }
   }
   @Published private(set) var menuBreak: MenuBreak?
-  private var standBreakPreview: MenuBreak?
+  private var breakPreview: MenuBreak?
 
-  func previewStandBreak(at time: Double = ProcessInfo.processInfo.systemUptime) {
-    standBreakPreview = MenuBreak(position: .sitting, message: "Stand break preview", at: time)
+  func previewBreak(after position: Position, at time: Double = ProcessInfo.processInfo.systemUptime) {
+    breakPreview = MenuBreak(position: position, message: position == .standing ? "Sit break preview" : "Stand break preview", at: time)
     onTick?()
   }
 
   func visibleMenuBreak(at time: Double) -> MenuBreak? {
-    if let preview = standBreakPreview, time < preview.expires { return preview }
+    if let preview = breakPreview, time < preview.expires { return preview }
     return menuBreak.flatMap { time < $0.expires ? $0 : nil }
   }
 
@@ -655,13 +659,13 @@ final class Tracker: ObservableObject {
     lastDate = now
     if online && monotonic - lastDelivery > 1.2 { lost("Sample stream stalled") }
     if current != .active && menuBreak != nil { menuBreak = nil }
-    if !trackingPaused && !calibrating && !awayFromDesk,
+    if settings.notifications && !trackingPaused && !calibrating && !awayFromDesk,
       let message = reminder.poll(
         position: displayedPosition, elapsed: state.elapsed, activity: activity, settings: settings)
     {
       notice = message
-      if source == .hardware && settings.notifications {
-        standBreakPreview = nil
+      if source == .hardware {
+        breakPreview = nil
         menuBreak = MenuBreak(position: state.stable, message: message, at: monotonic)
       }
     }

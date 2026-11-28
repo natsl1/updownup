@@ -13,12 +13,9 @@ struct DeskPreferences: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       VStack(alignment: .leading, spacing: 12) {
-        HStack {
+        Toggle(isOn: $m.settings.notifications) {
           Text("Break reminders").font(.headline)
-          Spacer()
-          Button { m.snooze() } label: { Label("Snooze 10 minutes", systemImage: "moon.zzz") }
-            .buttonStyle(DeskPill(kind: .quiet))
-        }
+        }.accessibilityLabel("Automatic break reminders")
         if !m.notice.isEmpty { Text(m.notice).font(.callout).foregroundStyle(Studio.muted) }
         BreakRhythm(sitting: $m.settings.sitMinutes, standing: $m.settings.standMinutes) { sitting, standing in
           var settings = m.settings
@@ -28,17 +25,18 @@ struct DeskPreferences: View {
         }
         Divider()
         HStack {
-          Toggle(isOn: $m.settings.notifications) {
-            Label("Show reminders in the menu bar", systemImage: "menubar.rectangle")
+          Text("Preview").foregroundStyle(Studio.muted)
+          Button { m.previewBreak(after: .sitting) } label: {
+            Label("Stand break", systemImage: "arrow.up")
+          }.accessibilityLabel("Preview Stand break")
+          Button { m.previewBreak(after: .standing) } label: {
+            Label("Sit break", systemImage: "arrow.down")
+          }.accessibilityLabel("Preview Sit break")
+          Spacer(minLength: 4)
+          if m.settings.notifications {
+            Button { m.snooze() } label: { Label("Snooze 10 min", systemImage: "moon.zzz") }
           }
-          Spacer(minLength: 8)
-          Button { m.previewStandBreak() } label: {
-            Label("Preview", systemImage: "play.circle")
-          }
-          .buttonStyle(DeskPill(kind: .quiet))
-          .help("Show Stand break in the menu bar for 12 seconds")
-          .accessibilityLabel("Preview Stand break")
-        }
+        }.buttonStyle(DeskPill(kind: .quiet))
       }.padding(16).deskPaper()
 
       VStack(alignment: .leading, spacing: 12) {
