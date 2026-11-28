@@ -34,7 +34,7 @@ func command(_ a: [String]) throws {
       for (index, file) in a[i...i + 1].enumerated() {
         let clip = try CSV.load(URL(fileURLWithPath: file))
         guard clip.first?.origin == .hardware else { throw Failure("Expected a hardware clip.") }
-        let sig = try CalibrationEngine.signature(clip)
+        let sig = try CalibrationEngine.signature(clip, learningDirection: a.first == "fit-direction")
         if index == 0 { up.append(sig) } else { down.append(sig) }
       }
     }

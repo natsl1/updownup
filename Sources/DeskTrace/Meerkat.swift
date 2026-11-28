@@ -189,7 +189,7 @@ enum Meerkat {
       if case let .walk(frame) = movement {
         // Diagonal partners alternate support. A near paw always overlaps the floor.
         let step = steps[(frame + (front == far ? 3 : 0)) % steps.count]
-        pawX += step.reach
+        pawX += step.reach + (front ? 8 * stretch : 0)
         pawY -= step.lift
       } else if front {
         pawY += (y + 4)*h
@@ -362,9 +362,10 @@ enum Meerkat {
     let movement: Movement
     let settling: SettlingPose?
     let wake: WakePose?
-    let tilt, level: Int
+    let tilt, level, stretch: Int
 
-    init(pose: FlightPose, tick: Int, wake: WakePose? = nil, settling: SettlingPose? = nil, lookout: StandingLeg.Frame? = nil) {
+    init(pose: FlightPose, tick: Int, wake: WakePose? = nil, settling: SettlingPose? = nil, lookout: StandingLeg.Frame? = nil, stretch: Int = 0) {
+      self.stretch = stretch
       self.settling = settling
       self.wake = wake
       posture = pose.posture
@@ -374,7 +375,7 @@ enum Meerkat {
       tilt = Int((pose.tilt / 2).rounded())
     }
 
-    func image() -> NSImage {
+    func image(darkMenu: Bool = false) -> NSImage {
       NSImage(size: Self.size, flipped: true) { _ in
         guard let c = NSGraphicsContext.current?.cgContext else { return false }
         let h = Double(level) / 32
@@ -383,6 +384,12 @@ enum Meerkat {
         // A fixed strip directly under the planted paws anchors the gait at menu size.
         c.setFillColor(NSColor.labelColor.withAlphaComponent(0.30).cgColor)
         c.fill(CGRect(x: 13 + 7*h, y: 20, width: 34 - 22*h, height: 1))
+        // A crisp warm edge separates the dark tail and paws from a dark menu bar.
+        if darkMenu {
+          c.setShadow(offset: CGSize(width: 0, height: 0.7), blur: 0, color: bib.copy(alpha: 0.8))
+          c.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+        defer { if darkMenu { c.endTransparencyLayer() } }
         c.translateBy(x: 29-3*h, y: 20)
         var scale = 0.82 - 0.23*h
         if case .dance = movement {
@@ -394,7 +401,7 @@ enum Meerkat {
         c.scaleBy(x: scale, y: scale)
         if let settling { Meerkat.drawSettling(in: c, pose: settling); return true }
         if let wake { Meerkat.drawWaking(in: c, pose: wake); return true }
-        Meerkat.draw(in: c, height: h, movement: movement, facing: look, tilt: Double(tilt*2))
+        Meerkat.draw(in: c, height: h, movement: movement, facing: look, tilt: Double(tilt*2), stretch: Double(stretch) / 8)
         return true
       }
     }

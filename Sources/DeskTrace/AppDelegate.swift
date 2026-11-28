@@ -5,6 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
   var item: NSStatusItem!, model: Tracker!, window: NSWindow?
   private var menuSprite: MenuSpriteView?
+  private var breakPresentation: StandBreakPresentation?
   private let quickControls = NSPopover()
   private var localDismissal: Any?, outsideDismissal: Any?
   private var statusMenu: NSMenu?
@@ -60,7 +61,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     item.button?.action = #selector(statusButtonPressed)
     item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
     item.button?.imagePosition = .imageLeading
-    if let button = item.button { menuSprite = MenuSpriteView(button: button) }
+    if let button = item.button {
+      menuSprite = MenuSpriteView(button: button)
+      breakPresentation = StandBreakPresentation(button: button)
+    }
     model.onTick = { [weak self] in self?.refresh() }
     model.start(demo: args.contains("--demo"))
     refresh()
@@ -120,9 +124,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     let away = model.isAway
     let state = model.trackingPaused || away ? model.menuState : mark + arrow + model.positionTitle
     let elapsed = away || model.trackingPaused ? "" : (model.displayedElapsed.map { clockText($0, padMinutes: true) } ?? "")
-    let hint = model.menuBreak.flatMap { time < $0.expires ? $0.title : nil }
+    let visibleBreak = model.visibleMenuBreak(at: time)
+    let cue = StandBreakCue(visibleBreak, at: time)
+    let hint = visibleBreak?.title
     let title = hint ?? (elapsed.isEmpty ? state : state + "  ·  " + elapsed)
-    if title != titleText {
+    let titleChanged = title != titleText
+    if titleChanged {
       titleText = title
       let text = NSMutableAttributedString(string: " " + state, attributes: [.font: Self.stateFont])
       if !elapsed.isEmpty {
@@ -145,32 +152,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
           // Reserve the normal clock width so neighboring items stay in place.
           button.attributedTitle = text
           let normalWidth = button.cell?.cellSize.width ?? button.bounds.width
-          button.attributedTitle = NSAttributedString(string: " " + hint, attributes: [.font: Self.stateFont])
+          var attributes: [NSAttributedString.Key: Any] = [.font: Self.stateFont]
+          if cue != nil && breakPresentation != nil { attributes[.foregroundColor] = NSColor.clear }
+          button.attributedTitle = NSAttributedString(string: " " + hint, attributes: attributes)
           item.length = max(normalWidth, button.cell?.cellSize.width ?? normalWidth)
         } else {
           item.length = NSStatusItem.variableLength
           button.attributedTitle = text
         }
-        button.setAccessibilityLabel("updownup " + (hint == nil ? state + " " + elapsed : model.notice))
       }
     }
     let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    if let button = item.button {
+      breakPresentation?.update(cue, button: button, reduced: reduced, controlsOpen: quickControls.isShown || statusMenu != nil)
+    }
     let pose = FlightPose.current(standing: model.state.stable == .standing, flight: model.flight,
                                   time: time, reduced: reduced, upwardPreview: model.upwardPreview)
     let still = reduced || model.trackingPaused || model.awayFromDesk || (model.activity != .active && pose.dancingUp == nil)
     menuSprite?.update(pose: pose, still: still, time: time, sleeping: away, reducedMotion: reduced,
                        wake: model.wakeFrame.map { WakePose(index: $0, standing: model.state.stable == .standing, interruptedSettle: model.interruptedSettle) },
-                       settling: model.settling,
+                       settling: model.settling, stretch: reduced || pose.preparing || pose.dancingUp != nil ? 0 : cue?.stretch ?? 0,
                        lookout: model.standingLeg?.frame(at: time) ?? .init(offset: model.standingStop))
     if let statusMenu { updateStatusMenu(statusMenu) }
-    let tip = hint != nil ? model.notice : "Click for controls · Right-click for menu · Double-click to open"
-    if item.button?.toolTip != tip { item.button?.toolTip = tip }
+    let tip = visibleBreak?.message ?? "Click for controls · Right-click for menu · Double-click to open"
+    let tipChanged = item.button?.toolTip != tip
+    if tipChanged { item.button?.toolTip = tip }
+    if titleChanged || tipChanged {
+      item.button?.setAccessibilityLabel("updownup " + (visibleBreak?.message ?? (state + " " + elapsed)))
+    }
   }
   @objc private func statusButtonPressed() {
     handleStatusClick(NSApp.currentEvent)
   }
 
   func handleStatusClick(_ event: NSEvent?) {
+    breakPresentation?.dismissBubble()
     if event?.type == .rightMouseUp || (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true) {
       quickControls.performClose(nil)
       guard let button = item.button else { return }

@@ -13,6 +13,7 @@ package enum EventType: String, Codable {
 package struct Signature: Codable {
   package let duration, onset, braking, rms, peakAngle, peakGyro, frequency, duty: Double
   package let shape: [Double]
+  var cleanPulsePair: Bool? // Absent from older profiles.
   init(_ frames: [FeatureFrame], onsetPulse: Double? = nil, brakePulse: Double? = nil) {
     let first = frames.first!
     let last = frames.last!
@@ -110,6 +111,7 @@ package struct TransitionDetector {
   private var frames: [FeatureFrame] = []
   private var lastMotion = 0.0, quietSince: Double?, suppress = false
   private var warmStart: Double?
+  var learningDirection = false
   private var pulseDetector = PulseDetector()
   // Persisted v1 templates encode vibration-defined edges. Keep their original segmentation.
   private var usesPulses: Bool { profile == nil || profile?.signalVersion == 2 }
@@ -138,7 +140,7 @@ package struct TransitionDetector {
   }
   package var isMoving: Bool { usesPulses ? pulseDetector.onset != nil : !frames.isEmpty }
   package mutating func consume(_ f: FeatureFrame) -> Detection? {
-    if usesPulses { return pulseDetector.consume(f, profile: profile, sensitivity: sensitivity) }
+    if usesPulses { return pulseDetector.consume(f, profile: profile, sensitivity: sensitivity, learningDirection: learningDirection) }
     let t = f.sample.time
     if warmStart == nil { warmStart = t }
     guard t - warmStart! > 0.5 else { return nil }
@@ -175,18 +177,25 @@ package struct TransitionDetector {
       type: result.0, confidence: result.1, start: active[0].sample.time, stop: lastMotion,
       decided: t, features: sig, reason: result.2)
   }
-  package static func classify(_ s: Signature, profile: Profile?) -> (EventType, Double, String) {
+  package static func classify(_ s: Signature, profile: Profile?, travelHint: EventType? = nil) -> (EventType, Double, String) {
     if s.relocated { return (.unrelated, 0.95, "Orientation change or rapid rotation") }
     if s.duration < 0.7 { return (.unrelated, 0.85, "Brief impulse") }
     guard let profile else { return (.uncertain, 0, "A validated profile is required") }
-    let up = profile.score(s, against: profile.up)
-    let down = profile.score(s, against: profile.down)
+    let up = profile.score(s, against: profile.up, corroborateWithDuration: travelHint == .up)
+    let down = profile.score(s, against: profile.down, corroborateWithDuration: travelHint == .down)
     let best = max(up, down)
     if profile.directionOnly == true {
-      guard s.directional, s.duration >= 1.2, s.duty > 0.55, best >= directionThreshold,
-        abs(up - down) >= 0.15
-      else { return (.uncertain, best, "Weak or ambiguous directional evidence") }
-      return (up > down ? .ascending : .descending, best, "Matched start, braking and motor vibration")
+      if s.directional, s.duration >= 1.2, s.duty > 0.55, best >= directionThreshold, abs(up - down) >= 0.15 {
+        return (up > down ? .ascending : .descending, best, "Matched start, braking and motor vibration")
+      }
+      if s.cleanPulsePair == true, let first = profile.up.first {
+        let rising = s.onset * first.onset > 0
+        let match = Profile.pulsePairScore(s, against: rising ? profile.up : profile.down)
+        if match >= directionThreshold {
+          return (rising ? .ascending : .descending, match, "Matched start, braking and travel time")
+        }
+      }
+      return (.uncertain, best, "Weak or ambiguous directional evidence")
     }
     let templates = up >= down ? profile.up : profile.down
     let ratio = s.duration / templates.map(\.duration).sorted()[templates.count / 2]
@@ -202,10 +211,11 @@ package struct TransitionDetector {
   }
 }
 package enum Analysis {
-  package static func events(_ samples: [Sample], profile: Profile? = nil,
+  package static func events(_ samples: [Sample], profile: Profile? = nil, learningDirection: Bool = false,
                              hintChanged: ((Double, EventType?) -> Void)? = nil) -> [Detection] {
     var p = SignalProcessor()
     var d = TransitionDetector(profile: profile)
+    d.learningDirection = learningDirection
     var out: [Detection] = []
     var lastHint: EventType?
     for s in samples {

@@ -35,9 +35,10 @@ package struct SignalProcessor {
     }
     let normal = gravity / length
     let vertical = simd_dot(s.accel - gravity, normal)
-    let cosine = simd_dot(normal, s.accel) / max(0.001, simd_length(s.accel))
-    let angle = acos(min(1, max(-1, cosine))) * 180 / .pi
     smooth += (s.accel - smooth) * (1 - exp(-dt / 0.035))
+    // Estimate tilt from the low-pass acceleration. A lateral jolt can tilt a single raw sample.
+    let cosine = simd_dot(normal, smooth) / max(0.001, simd_length(smooth))
+    let angle = acos(min(1, max(-1, cosine))) * 180 / .pi
     energy += (simd_length_squared(s.accel - smooth) - energy) * (1 - exp(-dt / 0.065))
     gravity += (s.accel - gravity) * (1 - exp(-dt / 3))
     return FeatureFrame(

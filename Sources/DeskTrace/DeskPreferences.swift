@@ -27,8 +27,17 @@ struct DeskPreferences: View {
           m.settings = settings
         }
         Divider()
-        Toggle(isOn: $m.settings.notifications) {
-          Label("Show reminders in the menu bar", systemImage: "menubar.rectangle")
+        HStack {
+          Toggle(isOn: $m.settings.notifications) {
+            Label("Show reminders in the menu bar", systemImage: "menubar.rectangle")
+          }
+          Spacer(minLength: 8)
+          Button { m.previewStandBreak() } label: {
+            Label("Preview", systemImage: "play.circle")
+          }
+          .buttonStyle(DeskPill(kind: .quiet))
+          .help("Show Stand break in the menu bar for 12 seconds")
+          .accessibilityLabel("Preview Stand break")
         }
       }.padding(16).deskPaper()
 

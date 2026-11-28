@@ -7,16 +7,25 @@ package struct Profile: Codable {
   package let origin: Origin
   package let up, down: [Signature]
   package let created: Date
-  package func score(_ s: Signature, against templates: [Signature]) -> Double {
+  package func score(_ s: Signature, against templates: [Signature], corroborateWithDuration: Bool = false) -> Double {
     let scores = templates.map { ref -> Double in
       guard s.onset * ref.onset > 0 && s.braking * ref.braking > 0 else { return 0 }
       func ratio(_ a: Double, _ b: Double) -> Double { min(a, b) / max(1e-9, max(a, b)) }
       if signalVersion == 2 {
         // Pulse spacing is stable across full preset trips. Motor harmonics vary with load.
-        let pulses =
-          (ratio(abs(s.onset), abs(ref.onset)) + ratio(abs(s.braking), abs(ref.braking))) / 2
+        let start = ratio(abs(s.onset), abs(ref.onset))
+        let brake = ratio(abs(s.braking), abs(ref.braking))
+        let pulses = (start + brake) / 2
         if directionOnly == true {
-          return 0.50 * pulses + 0.35 * ratio(s.rms, ref.rms) + 0.15 * ratio(s.duty, ref.duty)
+          let vibration = ratio(s.rms, ref.rms)
+          let motionScore = 0.50 * pulses + 0.35 * vibration + 0.15 * ratio(s.duty, ref.duty)
+          guard corroborateWithDuration, s.duty >= 0.85, min(start, brake) >= 0.5, vibration >= 0.5
+          else { return motionScore }
+          let duration = ratio(s.duration, ref.duration)
+          guard duration >= 0.90 else { return motionScore }
+          // On a sustained, directionally previewed trip, spacing between pulses can
+          // explain a moderate mismatch in motor strength. Keep strong short trips valid.
+          return motionScore + 0.20 * max(0, duration - vibration)
         }
         return 0.45 * ratio(s.duration, ref.duration) + 0.20 * pulses
           + 0.15 * ratio(s.rms, ref.rms) + 0.10 * ratio(s.duty, ref.duty)
@@ -32,6 +41,19 @@ package struct Profile: Codable {
       return (scores[middle - 1] + scores[middle]) / 2
     }
     return scores[middle]
+  }
+  // Compare the signed endpoints, their spacing and the shape of the vertical signal.
+  // Require agreement with a majority of the saved trips (both in a two-trip profile).
+  static func pulsePairScore(_ sample: Signature, against templates: [Signature]) -> Double {
+    guard sample.directional, sample.peakAngle < 3.5, sample.peakGyro < 9, !templates.isEmpty else { return 0 }
+    let scores = templates.map { ref -> Double in
+      let start = sample.onset / ref.onset, brake = sample.braking / ref.braking
+      let time = sample.duration / ref.duration
+      guard (0.55...1.8).contains(start), (0.55...1.8).contains(brake),
+            (0.80...1.20).contains(time), sample.correlation(with: ref) >= 0.70 else { return 0 }
+      return 0.40 * min(time, 1 / time) + 0.30 * min(start, 1 / start) + 0.30 * min(brake, 1 / brake)
+    }.sorted()
+    return scores[(scores.count - 1) / 2]
   }
   package var wellFormed: Bool {
     directionOnly != true && replayOnly != true && validTemplates(minimum: 3)
@@ -50,8 +72,11 @@ package struct Profile: Codable {
     group.indices.allSatisfy { i in
       let sample = group[i]
       let others = group.indices.filter { $0 != i }.map { group[$0] }
-      return !sample.relocated && sample.duty > 0.55 &&
-        (others.isEmpty || score(sample, against: others) >= TransitionDetector.directionThreshold)
+      guard !sample.relocated else { return false }
+      if sample.cleanPulsePair == true, others.isEmpty || Self.pulsePairScore(sample, against: others) >= TransitionDetector.directionThreshold {
+        return true
+      }
+      return sample.duty > 0.55 && (others.isEmpty || score(sample, against: others) >= TransitionDetector.directionThreshold)
     }
   }
   fileprivate static func validExample(_ sample: Signature) -> Bool {
@@ -77,17 +102,21 @@ extension Profile {
 }
 package enum CalibrationEngine {
   package static func signature(_ clip: [Sample]) throws -> Signature {
+    try signature(clip, learningDirection: false)
+  }
+
+  package static func signature(_ clip: [Sample], learningDirection: Bool) throws -> Signature {
     guard let first = clip.first, let last = clip.last,
       clip.allSatisfy({ $0.origin == first.origin && $0.valid }),
       zip(clip, clip.dropFirst()).allSatisfy({ $1.time > $0.time && $1.time - $0.time < 0.2 })
     else {
       throw Failure("Capture interrupted or invalid. Record the whole trip again.")
     }
-    let events = Analysis.events(clip)
+    let events = Analysis.events(clip, learningDirection: learningDirection)
     guard events.count == 1, let e = events.first, e.start - first.time > 0.65,
       last.time - e.stop >= 0.48,
       e.features.duration >= 1.2, e.features.directional, !e.features.relocated,
-      e.features.duty > 0.45
+      e.features.duty > 0.45 || (learningDirection && e.features.cleanPulsePair == true)
     else {
       throw Failure(
         "Couldn’t pick out a full desk movement. Leave the desk still for a second before and after it moves."

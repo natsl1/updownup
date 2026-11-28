@@ -31,7 +31,11 @@ final class MenuSpriteView: NSView {
   override func layout() {
     super.layout()
     guard let button = superview as? NSStatusBarButton, let cell = button.cell else { return }
-    let slot = convert(cell.imageRect(forBounds: button.bounds), from: button)
+    // AppKit centers the image/title group in any spare width reserved for the clock.
+    // Measure its leading image in the fitted cell so changing titles cannot nudge the feet.
+    var fitted = button.bounds
+    fitted.size.width = cell.cellSize.width
+    let slot = convert(cell.imageRect(forBounds: fitted), from: button)
     sprite.bounds = CGRect(origin: .zero, size: slot.size)
     sprite.position = CGPoint(x: slot.midX, y: slot.midY)
   }
@@ -48,7 +52,7 @@ final class MenuSpriteView: NSView {
     lookoutImages.removeAll()
   }
 
-  func update(pose: FlightPose, still: Bool, time: Double, sleeping: Bool = false, reducedMotion: Bool = false, wake: WakePose? = nil, settling: SettlingPose? = nil, lookout: StandingLeg.Frame = .init()) {
+  func update(pose: FlightPose, still: Bool, time: Double, sleeping: Bool = false, reducedMotion: Bool = false, wake: WakePose? = nil, settling: SettlingPose? = nil, stretch: Int = 0, lookout: StandingLeg.Frame = .init()) {
     let next: Display
     if let settling, !reducedMotion {
       next = .frame(Meerkat.MenuFrame(pose: FlightPose(height: settling.height), tick: 0, settling: settling))
@@ -56,6 +60,8 @@ final class MenuSpriteView: NSView {
       next = .sleep(animated: !reducedMotion)
     } else if let wake, !reducedMotion {
       next = .frame(Meerkat.MenuFrame(pose: FlightPose(height: wake.height), tick: 0, wake: wake))
+    } else if stretch > 0 && !reducedMotion {
+      next = .frame(Meerkat.MenuFrame(pose: pose, tick: still ? 0 : Int(time * 5), lookout: pose.height == 1 ? lookout : nil, stretch: stretch))
     } else if !still && !pose.preparing && pose.dancingUp == nil && pose.height == 0 {
       next = .walk
     } else if !still && !pose.preparing && pose.dancingUp == nil && pose.height == 1 {
@@ -72,6 +78,7 @@ final class MenuSpriteView: NSView {
     guard display != next else { return }
     display = next
     sprite.contentsScale = window?.backingScaleFactor ?? 2
+    let darkMenu = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     effectiveAppearance.performAsCurrentDrawingAppearance {
       sprite.removeAnimation(forKey: "gait")
       sprite.removeAnimation(forKey: SleepSprite.key)
@@ -79,22 +86,19 @@ final class MenuSpriteView: NSView {
       case .sleep(let animated):
         SleepSprite.install(on: sprite, animated: animated)
       case .frame(let frame):
-        sprite.contents = frame.image().layerContents(forContentsScale: sprite.contentsScale)
+        sprite.contents = frame.image(darkMenu: darkMenu).layerContents(forContentsScale: sprite.contentsScale)
       case .lookout(let frame):
         if lookoutImages[frame] == nil {
-          lookoutImages[frame] = frame.image().layerContents(forContentsScale: sprite.contentsScale)
+          lookoutImages[frame] = frame.image(darkMenu: darkMenu).layerContents(forContentsScale: sprite.contentsScale)
         }
         sprite.contents = lookoutImages[frame]
       case .walk:
         let period = 6
         var images: [Any] = [], times: [NSNumber] = []
-        var previous: Meerkat.MenuFrame?
         for tick in 0..<period {
           let frame = Meerkat.MenuFrame(pose: pose, tick: tick)
-          guard frame != previous else { continue }
-          images.append(frame.image().layerContents(forContentsScale: sprite.contentsScale))
+          images.append(frame.image(darkMenu: darkMenu).layerContents(forContentsScale: sprite.contentsScale))
           times.append(NSNumber(value: Double(tick) / Double(period)))
-          previous = frame
         }
         let loop = CAKeyframeAnimation(keyPath: "contents")
         loop.calculationMode = .discrete
@@ -102,7 +106,9 @@ final class MenuSpriteView: NSView {
         loop.keyTimes = times
         loop.duration = Double(period) / 5
         loop.repeatCount = .infinity
-        sprite.contents = images.first
+        // The stretched frames and the repeating gait share the same five-beat clock.
+        loop.timeOffset = time.truncatingRemainder(dividingBy: loop.duration)
+        sprite.contents = images[Int(time * 5) % period]
         sprite.add(loop, forKey: "gait")
       }
     }

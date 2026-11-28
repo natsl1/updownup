@@ -50,7 +50,16 @@ final class Tracker: ObservableObject {
   @Published var note = ""
   struct MenuBreak {
     let position: Position
-    let expires: Double
+    static let duration = 12.0
+    let started: Double
+    var expires: Double { started + Self.duration }
+    let message: String
+
+    init(position: Position, message: String, at time: Double) {
+      self.position = position
+      self.message = message
+      started = time
+    }
 
     var title: String {
       switch position {
@@ -61,6 +70,18 @@ final class Tracker: ObservableObject {
     }
   }
   @Published private(set) var menuBreak: MenuBreak?
+  private var standBreakPreview: MenuBreak?
+
+  func previewStandBreak(at time: Double = ProcessInfo.processInfo.systemUptime) {
+    standBreakPreview = MenuBreak(position: .sitting, message: "Stand break preview", at: time)
+    onTick?()
+  }
+
+  func visibleMenuBreak(at time: Double) -> MenuBreak? {
+    if let preview = standBreakPreview, time < preview.expires { return preview }
+    return menuBreak.flatMap { time < $0.expires ? $0 : nil }
+  }
+
   @Published var notice = "" {
     didSet { menuBreak = nil }
   }
@@ -640,7 +661,8 @@ final class Tracker: ObservableObject {
     {
       notice = message
       if source == .hardware && settings.notifications {
-        menuBreak = MenuBreak(position: state.stable, expires: monotonic + 12)
+        standBreakPreview = nil
+        menuBreak = MenuBreak(position: state.stable, message: message, at: monotonic)
       }
     }
     if monotonic - lastFlush >= 30 {
@@ -796,7 +818,7 @@ final class Tracker: ObservableObject {
         to: dir.appendingPathComponent(
           "\(index+1)-\(label.rawValue)-\(UUID().uuidString.prefix(6)).csv"))
       guard clip.allSatisfy({ $0.origin == .hardware }) else { throw Failure("Live desk samples are required.") }
-      let sig = try CalibrationEngine.signature(clip)
+      let sig = try CalibrationEngine.signature(clip, learningDirection: calibrationMode == .direction)
       let proposed = calibrationClips + [sig]
       let candidate: Profile?
       do {

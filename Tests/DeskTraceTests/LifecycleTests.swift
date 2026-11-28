@@ -358,6 +358,39 @@ final class LifecycleTests: XCTestCase {
     m.onTick = nil
   }
 
+  func testIdleAndWakeDuringARecordedDescentDoNotProduceARise() throws {
+    let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appendingPathComponent("recordings/desk-trips")
+    func clip(_ id: String) throws -> [Sample] { try CSV.load(clips.appendingPathComponent(id + ".csv")) }
+    let profile = try CalibrationEngine.directionReference(
+      up: ["B", "C"].map { try CalibrationEngine.signature(clip($0)) },
+      down: ["A", "D"].map { try CalibrationEngine.signature(clip($0)) }, origin: .hardware)
+    let descent = try clip("D")
+    for finishesWhileAway in [true, false] {
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: dir) }
+      try SessionStore(directory: dir).write(profile, "profile.json")
+      let sensor = Sensor()
+      let tracker = Tracker(directory: dir, testing: true, makeHardware: { sensor })
+      tracker.start()
+      defer { tracker.stop() }
+      tracker.correct(.standing)
+      let send = try XCTUnwrap(sensor.deliver)
+      send(Array(descent.prefix { $0.time < 22 }))
+      XCTAssertEqual(tracker.menuState, "Lowering")
+      tracker.tick(idleSeconds: 301)
+      XCTAssertEqual(tracker.menuState, "Away")
+      let rest = Array(descent.drop { $0.time < 22 })
+      if finishesWhileAway { send(rest) }
+      tracker.tick(idleSeconds: 0)
+      XCTAssertEqual(tracker.menuState, finishesWhileAway ? "Sitting" : "Lowering")
+      if !finishesWhileAway { send(rest) }
+      XCTAssertEqual(tracker.menuState, "Sitting")
+      XCTAssertEqual(tracker.events.map(\.type), [.descending])
+      XCTAssertEqual(tracker.state.archive.completions.count, 1)
+    }
+  }
+
   func testReturningFromInputIdleStartsFreshClockAndReminderWithoutLosingHistory() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -468,6 +501,7 @@ final class LifecycleTests: XCTestCase {
     XCTAssertTrue(button.title.contains("01:00"))
     tracker.correct(.standing)
     XCTAssertNil(tracker.menuBreak)
+    tracker.previewStandBreak()
     reachBreak()
     let second = try XCTUnwrap(tracker.menuBreak)
     app.refresh(at: second.expires - 1)
@@ -480,6 +514,99 @@ final class LifecycleTests: XCTestCase {
     reachBreak()
     XCTAssertNil(tracker.menuBreak)
     XCTAssertFalse(tracker.notice.isEmpty)
+  }
+
+  func testStandBreakStretchPlaysOnceWhileTheBubbleHasItsOwnShorterLifetime() throws {
+    let reminder = Tracker.MenuBreak(position: .sitting, message: "Stand up", at: 100)
+    func cue(_ age: Double) throws -> StandBreakCue {
+      try XCTUnwrap(StandBreakCue(reminder, at: 100 + age))
+    }
+    let reaches = try (0..<16).map { try cue(Double($0) / 4).stretch }
+    XCTAssertEqual(reaches.first, 0)
+    XCTAssertEqual(reaches.max(), 6)
+    let peak = try XCTUnwrap(reaches.firstIndex(of: 6))
+    XCTAssertEqual(Array(reaches.prefix(through: peak)), reaches.prefix(through: peak).sorted())
+    XCTAssertEqual(Array(reaches.dropFirst(peak)), reaches.dropFirst(peak).sorted(by: >))
+    XCTAssertEqual(try cue(10).stretch, 0)
+    XCTAssertTrue(try cue(4.99).showsBubble)
+    XCTAssertFalse(try cue(5).showsBubble)
+    XCTAssertNil(StandBreakCue(reminder, at: 112))
+    XCTAssertNil(StandBreakCue(.init(position: .standing, message: "Sit break", at: 100), at: 101))
+  }
+
+  @MainActor func testStandBreakBubbleIsAnchoredPassiveAndShownOnce() throws {
+    let item = NSStatusBar.system.statusItem(withLength: 145)
+    defer { NSStatusBar.system.removeStatusItem(item) }
+    let button = try XCTUnwrap(item.button)
+    button.attributedTitle = NSAttributedString(string: " ↑  Stand break", attributes: [.font: NSFont.menuBarFont(ofSize: 11)])
+    let presentation = StandBreakPresentation(button: button)
+    let reminder = Tracker.MenuBreak(position: .sitting, message: "Stand up", at: 100)
+    func update(at time: Double, reduced: Bool = false) {
+      presentation.update(StandBreakCue(reminder, at: time), button: button, reduced: reduced, controlsOpen: false)
+    }
+    let prior = Set(NSApp.windows.map(ObjectIdentifier.init))
+    update(at: 100)
+    defer { presentation.dismissBubble() }
+    let panel = try XCTUnwrap(NSApp.windows.compactMap { $0 as? NSPanel }.first {
+      !prior.contains(ObjectIdentifier($0)) && $0.isVisible
+    })
+    let anchor = try XCTUnwrap(button.window).convertToScreen(button.convert(button.bounds, to: nil))
+    XCTAssertEqual(panel.frame.maxY, anchor.minY - 2, accuracy: 1)
+    XCTAssertTrue(panel.ignoresMouseEvents)
+    XCTAssertFalse(panel.canBecomeKey)
+    XCTAssertFalse(panel.canBecomeMain)
+    let title = try XCTUnwrap(button.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue.contains("Stand break") })
+    XCTAssertGreaterThan(title.frame.width, 0)
+    XCTAssertNotNil(title.layer?.animation(forKey: "breakFade"))
+    update(at: 102)
+    XCTAssertTrue(panel.isVisible)
+    update(at: 105)
+    XCTAssertFalse(panel.isVisible)
+    XCTAssertFalse(title.isHidden)
+    update(at: 112)
+    XCTAssertTrue(title.isHidden)
+    update(at: 100, reduced: true)
+    XCTAssertFalse(title.isHidden)
+    XCTAssertNil(title.layer?.animation(forKey: "breakFade"))
+    presentation.dismissBubble()
+    update(at: 101, reduced: true)
+    XCTAssertFalse(NSApp.windows.contains { !prior.contains(ObjectIdentifier($0)) && $0 is NSPanel && $0.isVisible })
+  }
+
+  @MainActor func testStandBreakPreviewOnlyChangesTheStatusItem() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let tracker = Tracker(directory: dir, testing: true)
+    let app = AppDelegate()
+    app.model = tracker
+    app.item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    defer { NSStatusBar.system.removeStatusItem(app.item) }
+    let button = try XCTUnwrap(app.item.button)
+    tracker.correct(.standing)
+    tracker.settings.notifications = false
+    let now = Date()
+    tracker.state.account(from: now.addingTimeInterval(-4), to: now, activity: .active, pauseIdle: false)
+    tracker.snooze()
+    let notice = tracker.notice, elapsed = tracker.state.elapsed, remaining = tracker.remaining
+    var time = ProcessInfo.processInfo.systemUptime
+    tracker.onTick = { app.refresh(at: time) }
+    defer { tracker.onTick = nil }
+    for _ in 0..<2 {
+      tracker.previewStandBreak(at: time)
+      XCTAssertEqual(button.title.trimmingCharacters(in: .whitespaces), "↑  Stand break")
+      XCTAssertEqual(button.toolTip, "Stand break preview")
+      time += 10
+    }
+    app.refresh(at: time)
+    XCTAssertTrue(button.title.contains("Stand break"))
+    app.refresh(at: time + 2)
+    XCTAssertTrue(button.title.contains("Standing"))
+    XCTAssertEqual(tracker.state.elapsed, elapsed)
+    XCTAssertEqual(tracker.remaining, remaining)
+    XCTAssertEqual(tracker.notice, notice)
+    XCTAssertNil(tracker.menuBreak)
+    XCTAssertFalse(tracker.settings.notifications)
+    XCTAssertTrue(tracker.state.archive.completions.isEmpty)
   }
 
   @MainActor func testStatusItemKeepsItsWidthWhenSwitchingPositions() throws {
