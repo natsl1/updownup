@@ -321,12 +321,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
       w.collectionBehavior.insert(.fullScreenPrimary)
       w.appearance = NSAppearance(named: .aqua)
       w.backgroundColor = NSColor(Studio.lilac)
-      w.contentView = NSHostingView(rootView: Console(m: model))
       w.minSize = NSSize(width: 560, height: 530)
       w.center()
       w.isReleasedWhenClosed = false
       w.delegate = self
       window = w
+    }
+    if let window, !(window.contentView is NSHostingView<Console>) {
+      window.contentView = NSHostingView(rootView: Console(m: model))
     }
     model.displaySignals = true
     // A visible console is a normal macOS app window, including when minimized.
@@ -339,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   }
   func windowWillClose(_ notification: Notification) {
     model.displaySignals = false
+    window?.contentView = nil
     NSApp.setActivationPolicy(.accessory)
   }
   private func reopenWindow() {

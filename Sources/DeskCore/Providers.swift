@@ -126,10 +126,14 @@ package final class HardwareProvider: SensorProvider {
       var decoder = SensorStreamDecoder()
       do {
         while true {
-          let chunk = handle.availableData
-          if chunk.isEmpty { break }
-          let frames = try decoder.read(chunk)
-          if !frames.isEmpty { DispatchQueue.main.async { batch(frames) } }
+          let reachedEnd = try autoreleasepool {
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return true }
+            let frames = try decoder.read(chunk)
+            if !frames.isEmpty { DispatchQueue.main.async { batch(frames) } }
+            return false
+          }
+          if reachedEnd { break }
         }
         try decoder.finish()
         p.waitUntilExit()

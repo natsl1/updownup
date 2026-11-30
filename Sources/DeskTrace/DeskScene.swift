@@ -87,7 +87,7 @@ func rgb(_ hex: Int) -> CGColor {
           blue: CGFloat(hex & 255) / 255, alpha: 1)
 }
 
-struct DeskSky {
+struct DeskSky: Equatable {
   let isNight: Bool
   let daylight: Double
   let center: CGPoint
@@ -120,12 +120,9 @@ enum DeskLandscape {
     return ((128 + travel * 1.5).rounded(), pace >= 24)
   }
 
-  static func draw(in c: CGContext, size: CGSize, pose: FlightPose, tick: Int, sky: DeskSky, sleeping: Bool = false, wake: WakePose? = nil, settling: SettlingPose? = nil, restTick: Int? = nil, lookout: StandingLeg.Frame = .init()) {
-    let h = pose.height
-    c.saveGState()
-    defer { c.restoreGState() }
-    c.clip(to: CGRect(origin: .zero, size: size))
-    c.scaleBy(x: size.width / 256, y: size.height / 156)
+  static let canvasSize = CGSize(width: 256, height: 156)
+
+  static func drawBackground(in c: CGContext, height h: Double, sky: DeskSky) {
     func rect(_ x: Double, _ y: Double, _ w: Double, _ height: Double, _ color: CGColor) {
       c.setFillColor(color); c.fill(CGRect(x: x, y: y, width: w, height: height))
     }
@@ -197,6 +194,20 @@ enum DeskLandscape {
       rect(x-2, y-9, 6, 2, rgb(0xf89183)); rect(x, y-11, 2, 5, rgb(0xffcc76))
     }
     flower(30, 129); flower(217, 121)
+  }
+
+  static func draw(in c: CGContext, size: CGSize, pose: FlightPose, tick: Int, sky: DeskSky, sleeping: Bool = false, wake: WakePose? = nil, settling: SettlingPose? = nil, restTick: Int? = nil, lookout: StandingLeg.Frame = .init(), background: CGImage? = nil) {
+    let h = pose.height
+    c.saveGState()
+    defer { c.restoreGState() }
+    c.clip(to: CGRect(origin: .zero, size: size))
+    c.scaleBy(x: size.width / canvasSize.width, y: size.height / canvasSize.height)
+    if let background {
+      c.draw(background, in: CGRect(origin: .zero, size: canvasSize))
+    } else {
+      drawBackground(in: c, height: h, sky: sky)
+    }
+    c.setShouldAntialias(false)
     let ground = 117.0
     let placement = placement(at: restTick ?? tick)
     let walking = restTick != nil || (!sleeping && wake == nil && settling == nil && pose.posture == .walking)
@@ -205,8 +216,9 @@ enum DeskLandscape {
     let facingLeft = walking && placement.left
     let shadow = mix(0x735e76, 0xd8a279, sky.daylight)
     let halfShadow = settling.map { (42 - 23 * $0.height - 8 * $0.crouch).rounded() } ?? (sleeping ? 34 : (42 - 23*h).rounded())
-    rect(center-halfShadow, ground, halfShadow*2, 2, shadow)
-    rect(center-halfShadow+6, ground+2, halfShadow*2-12, 1, shadow)
+    c.setFillColor(shadow)
+    c.fill(CGRect(x: center-halfShadow, y: ground, width: halfShadow*2, height: 2))
+    c.fill(CGRect(x: center-halfShadow+6, y: ground+2, width: halfShadow*2-12, height: 1))
     c.translateBy(x: center, y: ground)
     let scale = 2.4
     c.scaleBy(x: facingLeft ? -scale : scale, y: scale)
@@ -219,7 +231,30 @@ enum DeskLandscape {
   }
 }
 
+/// One raster per visible scene. Flights draw directly while the sky color is changing.
+final class LandscapeBackground {
+  private var entry: (sky: DeskSky, height: Double, pixels: CGSize, image: CGImage)?
+
+  func image(sky: DeskSky, height: Double, size: CGSize, scale: CGFloat) -> CGImage? {
+    guard size.width > 0, size.height > 0, scale > 0 else { return nil }
+    let factor = min(scale, 768 / size.width, 468 / size.height)
+    let pixels = CGSize(width: ceil(size.width * factor), height: ceil(size.height * factor))
+    if let entry, entry.sky == sky, entry.height == height, entry.pixels == pixels { return entry.image }
+    guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let bitmap = CGContext(data: nil, width: Int(pixels.width), height: Int(pixels.height),
+                                 bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    bitmap.scaleBy(x: pixels.width / DeskLandscape.canvasSize.width, y: pixels.height / DeskLandscape.canvasSize.height)
+    DeskLandscape.drawBackground(in: bitmap, height: height, sky: sky)
+    guard let image = bitmap.makeImage() else { return nil }
+    entry = (sky, height, pixels, image)
+    return image
+  }
+}
+
 struct MeerkatScene: View {
+  @State private var background = LandscapeBackground()
+  @Environment(\.displayScale) private var displayScale
   let standing: Bool
   var flight: DeskFlight?
   var standingLeg: StandingLeg?
@@ -247,10 +282,11 @@ struct MeerkatScene: View {
             let wake = reduced ? nil : wakeFrame.map { WakePose(index: $0, standing: standing, interruptedSettle: interruptedSettle) }
             let gaitTick = wakeBegan.map { (restTick ?? 0) + Int(max(0, time - $0 - WakePose.duration) * 5) } ?? Int(time * 5)
             let lookout = standingLeg?.frame(at: time) ?? StandingLeg.Frame(offset: standingStop)
+            let backdrop = inFlight ? nil : background.image(sky: sky, height: pose.height, size: size, scale: displayScale)
             DeskLandscape.draw(in: c, size: size, pose: pose, tick: still ? 0 : gaitTick,
                                sky: sky, sleeping: sleeping, wake: wake, settling: reduced ? nil : settling,
                                restTick: !reduced && (sleeping || wake != nil) ? restTick : nil,
-                               lookout: reduced ? .init() : lookout)
+                               lookout: reduced ? .init() : lookout, background: backdrop)
           }
         }
       }
