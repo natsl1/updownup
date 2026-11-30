@@ -6,7 +6,7 @@ Automatic motion detection uses the MacBook’s built-in accelerometer and gyros
 
 ## Run on this Mac
 
-Double-click **updownup.pkg** to install or update **~/Applications/updownup.app**, then open it from Finder. Reusing the installer replaces the same app. First launch opens a three-step assistant for desk devices, motion setup and reminders. A new user can open guided calibration on completion or use manual tracking. Existing users can reopen the assistant in Settings. Click the menu bar meerkat to see the current timer and switch between Sitting and Standing. Click the status, timer, or empty space in the popover to open the app. Use the pause or play button beside the timer to pause or resume tracking. Right-click or Control-click for the native menu. Double-click to open the app. Press ⌘Q or ⌘W in the main window to close it and keep tracking in the menu bar. Choose Quit to stop updownup. A manual pause stops the sensor, clock and reminders until you resume, including after relaunch. Daily totals are in Today. Sensor tools are in **Settings → Diagnostics**. The app connects to live hardware by default. **Live hardware**, a nonzero rate and changing axis values together indicate an active sensor stream. The sensor helper runs as your user.
+Double-click the downloaded **updownup** PKG to install or update **~/Applications/updownup.app**, then open it from Finder. Reusing the installer replaces the same app. First launch opens a three-step assistant for desk devices, motion setup and reminders. A new user can open guided calibration on completion or use manual tracking. Existing users can reopen the assistant in Settings. Click the menu bar meerkat to see the current timer and switch between Sitting and Standing. Click the status, timer, or empty space in the popover to open the app. Use the pause or play button beside the timer to pause or resume tracking. Right-click or Control-click for the native menu. Double-click to open the app. Press ⌘Q or ⌘W in the main window to close it and keep tracking in the menu bar. Choose Quit to stop updownup. A manual pause stops the sensor, clock and reminders until you resume, including after relaunch. Daily totals are in Today. Sensor tools are in **Settings → Diagnostics**. The app connects to live hardware by default. **Live hardware**, a nonzero rate and changing axis values together indicate an active sensor stream. The sensor helper runs as your user.
 
 For a guided first look, use **Diagnostics → Data source → Run synthetic demo**. In about eight seconds the menu shows **Demo · Standing**. A lowering trip follows. Choose **Connect live hardware** to return. Demo and replay sessions have separate, temporary history. To inspect this Mac's saved capture, choose **Open recorded CSV…** and select `recordings/m5-pro-unlabeled.csv`.
 
@@ -32,7 +32,8 @@ python3 -m venv .build/dmg-tools
 .build/dmg-tools/bin/pip install dmgbuild==1.6.7
 
 ./scripts/package.sh
-open dist/updownup.dmg
+version=$(plutil -extract CFBundleShortVersionString raw scripts/Info.plist)
+open "dist/updownup-$version.dmg"
 ```
 
 Drag **updownup.app** onto **Applications** in the disk image, eject the image, then open the installed app. To replace an existing per-user installation, quit it and drag the new app into `~/Applications` instead.

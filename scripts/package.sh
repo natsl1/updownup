@@ -8,10 +8,12 @@ stage=$(mktemp -d dist/.updownup-build.XXXXXX)
 trap 'rm -rf "$stage"' EXIT
 app="$stage/updownup.app"
 scripts/build-app.sh "$app"
+version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+asset="updownup-$version.$format"
 if [ "$format" = dmg ]; then
-    scripts/make-dmg.sh "$app" "$stage/updownup.dmg"
-    mv "$stage/updownup.dmg" dist/updownup.dmg
+    scripts/make-dmg.sh "$app" "$stage/$asset"
 else
-    scripts/installer.sh "$app" dist/updownup.pkg
+    scripts/installer.sh "$app" "$stage/$asset"
 fi
-echo "Created dist/updownup.$format"
+mv "$stage/$asset" "dist/$asset"
+echo "Created dist/$asset"
