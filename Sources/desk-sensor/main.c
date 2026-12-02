@@ -21,6 +21,9 @@ typedef struct {
 } Endpoint;
 
 static Endpoint accel = {.usage=3}, gyro = {.usage=9};
+// Lid angle sensor (HID sensor page 0x20, usage 0x8A). Absent on some Macs.
+static IOHIDDeviceRef lidDevice;
+static double lidDegrees = NAN, lidStamp;
 static double secondsPerTick, epoch, firstAccel;
 static bool binary;
 static volatile sig_atomic_t stopped;
@@ -53,11 +56,13 @@ static void receive(void *context, IOReturn status, void *sender, IOHIDReportTyp
     if (e != &accel) return;
     if (accel.reports == 1) firstAccel = t;
     bool hasGyro = gyro.reports && fabs(gyro.last-t) < 0.05;
+    // A lid reading older than half a second is treated as unavailable.
+    double lid = isfinite(lidDegrees) && t-lidStamp < 0.5 ? lidDegrees : NAN;
     if (binary) {
-        // DTS1: seven little-endian IEEE 754 doubles on the supported arm64 Macs.
+        // DTS2: eight little-endian IEEE 754 doubles on the supported arm64 Macs.
         double row[] = {epoch+t, e->xyz[0], e->xyz[1], e->xyz[2],
                         hasGyro ? gyro.xyz[0] : NAN, hasGyro ? gyro.xyz[1] : NAN,
-                        hasGyro ? gyro.xyz[2] : NAN};
+                        hasGyro ? gyro.xyz[2] : NAN, lid};
         if (fwrite(row, sizeof row, 1, stdout) != 1) stopped = 1;
         return;
     }
@@ -65,7 +70,9 @@ static void receive(void *context, IOReturn status, void *sender, IOHIDReportTyp
     if (hasGyro)
         printf("%.6f,%.6f,%.6f", gyro.xyz[0], gyro.xyz[1], gyro.xyz[2]);
     else printf(",,");
-    puts(",OTHER,hardware");
+    printf(",OTHER,hardware,");
+    if (isfinite(lid)) printf("%.0f", lid);
+    putchar('\n');
 }
 
 static void connectDevices(void) {
@@ -85,9 +92,30 @@ static void connectDevices(void) {
                 IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
             } else if (device) CFRelease(device);
         }
+        if (!lidDevice && usage==0x8A && number(svc, CFSTR("PrimaryUsagePage"))==0x20) {
+            IOHIDDeviceRef device = IOHIDDeviceCreate(NULL, svc);
+            IOReturn result = device ? IOHIDDeviceOpen(device, kIOHIDOptionsTypeNone) : kIOReturnNoDevice;
+            fprintf(stderr, "lid open 0x%08x\n", result);
+            if (result==kIOReturnSuccess) lidDevice=device;
+            else if (device) CFRelease(device);
+        }
         IOObjectRelease(svc);
     }
     IOObjectRelease(it);
+}
+
+static void pollLid(CFRunLoopTimerRef timer, void *info) {
+    if (!lidDevice) return;
+    uint8_t report[8] = {0};
+    CFIndex length = sizeof report;
+    // Feature report 1 carries the hinge angle in whole degrees (little-endian).
+    if (IOHIDDeviceGetReport(lidDevice, kIOHIDReportTypeFeature, 1, report, &length)==kIOReturnSuccess && length>=3) {
+        int degrees = report[1] | report[2]<<8;
+        if (degrees>=0 && degrees<=360) {
+            lidDegrees = degrees;
+            lidStamp = mach_absolute_time()*secondsPerTick;
+        }
+    }
 }
 
 // Explicit opt-in for dormant drivers. Only touch the two selected SPU motion services.
@@ -133,8 +161,13 @@ int main(int argc, char **argv) {
     connectDevices();
     if (!accel.device) { fputs("No readable accelerometer. Try the isolated reader from Terminal.\n",stderr); return 3; }
     if (wake) activate();
-    if (binary) fwrite("DTS1", 1, 4, stdout);
-    else puts("time_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,label,source");
+    if (lidDevice) {
+        CFRunLoopTimerRef timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent(), 0.05, 0, 0, pollLid, NULL);
+        CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, kCFRunLoopDefaultMode);
+        CFRelease(timer);
+    }
+    if (binary) fwrite("DTS2", 1, 4, stdout);
+    else puts("time_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,label,source,lid_deg");
     while (!stopped) {
         CFRunLoopRunInMode(kCFRunLoopDefaultMode,0.1,false);
         if (fflush(stdout)==EOF) break;
@@ -150,5 +183,6 @@ int main(int argc, char **argv) {
         IOHIDDeviceClose(endpoints[i]->device,0);
         CFRelease(endpoints[i]->device);
     }
+    if (lidDevice) { IOHIDDeviceClose(lidDevice,0); CFRelease(lidDevice); }
     return accel.reports ? 0 : 4;
 }

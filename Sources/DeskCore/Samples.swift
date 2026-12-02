@@ -25,23 +25,29 @@ package struct Sample {
   package var gyro: Vector?
   package var label: Label
   package var origin: Origin
-  package init(_ time: Double, _ accel: Vector, _ gyro: Vector?, _ label: Label, _ origin: Origin) {
+  /// Display hinge angle in degrees, when the Mac reports one.
+  package var lid: Double?
+  package init(_ time: Double, _ accel: Vector, _ gyro: Vector?, _ label: Label, _ origin: Origin, lid: Double? = nil) {
     self.time = time
     self.accel = accel
     self.gyro = gyro
     self.label = label
     self.origin = origin
+    self.lid = lid
   }
   package var valid: Bool {
     time.isFinite && abs(time) < 1e11 && simd_length(accel).isFinite && simd_length(accel) <= 16
       && (gyro.map { simd_length($0) <= 4000 } ?? true)
+      && (lid.map { $0.isFinite && (0...360).contains($0) } ?? true)
   }
 }
 package enum CSV {
-  package static let header = "time_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,label,source"
-  package static func parse(_ line: Substring) throws -> Sample {
+  package static let header = "time_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,label,source,lid_deg"
+  /// Recordings made before the lid angle column was added.
+  package static let headerWithoutLid = "time_s,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,label,source"
+  package static func parse(_ line: Substring, columns: Int = 10) throws -> Sample {
     let p = line.split(separator: ",", omittingEmptySubsequences: false)
-    guard p.count == 9, let t = Double(p[0]), let x = Double(p[1]), let y = Double(p[2]),
+    guard p.count == columns, let t = Double(p[0]), let x = Double(p[1]), let y = Double(p[2]),
       let z = Double(p[3]),
       let label = Label(rawValue: String(p[7])), let origin = Origin(rawValue: String(p[8]))
     else {
@@ -54,30 +60,38 @@ package enum CSV {
       }
       gyro = Vector(x, y, z)
     }
-    let sample = Sample(t, Vector(x, y, z), gyro, label, origin)
+    var lid: Double?
+    if columns == 10 && !p[9].isEmpty {
+      guard let degrees = Double(p[9]) else { throw Failure("Invalid lid angle.") }
+      lid = degrees
+    }
+    let sample = Sample(t, Vector(x, y, z), gyro, label, origin, lid: lid)
     guard sample.valid else { throw Failure("Nonfinite or out-of-range measurement.") }
     return sample
   }
   package static func line(_ s: Sample) -> String {
     let g = s.gyro.map { "\($0.x),\($0.y),\($0.z)" } ?? ",,"
+    let lid = s.lid.map { String(format: "%.0f", $0) } ?? ""
     return
-      "\(s.time),\(s.accel.x),\(s.accel.y),\(s.accel.z),\(g),\(s.label.rawValue),\(s.origin.rawValue)"
+      "\(s.time),\(s.accel.x),\(s.accel.y),\(s.accel.z),\(g),\(s.label.rawValue),\(s.origin.rawValue),\(lid)"
   }
   package static func load(_ url: URL) throws -> [Sample] {
     var tail = Data()
     var samples: [Sample] = []
     var needsHeader = true
+    var columns = 10
     let maxRowBytes = 65_536
     func parseBlock(_ bytes: Data.SubSequence) throws {
       guard let text = String(data: bytes, encoding: .utf8) else { throw Failure("Expected a UTF-8 CSV file.") }
       for line in text.split(whereSeparator: \.isNewline) {
         if needsHeader {
-          guard line == header else { throw Failure("Expected a updownup CSV header.") }
+          guard line == header || line == headerWithoutLid else { throw Failure("Expected a updownup CSV header.") }
+          columns = line == header ? 10 : 9
           needsHeader = false
           continue
         }
         guard line.utf8.count <= maxRowBytes else { throw Failure("CSV row is too long.") }
-        let sample = try parse(line)
+        let sample = try parse(line, columns: columns)
         if let last = samples.last, last.time >= sample.time || last.origin != sample.origin {
           throw Failure("Time must increase and capture source must stay constant.")
         }

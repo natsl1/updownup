@@ -14,6 +14,8 @@ package struct Signature: Codable {
   package let duration, onset, braking, rms, peakAngle, peakGyro, frequency, duty: Double
   package let shape: [Double]
   var cleanPulsePair: Bool? // Absent from older profiles.
+  /// Velocity-based measurement. Present for signal version 3 profiles and events.
+  package var travel: TravelMeasure?
   init(_ frames: [FeatureFrame], onsetPulse: Double? = nil, brakePulse: Double? = nil) {
     let first = frames.first!
     let last = frames.last!
@@ -106,25 +108,45 @@ package struct Detection: Identifiable, Codable {
 }
 package struct TransitionDetector {
   package static let directionThreshold = 0.80
-  package var profile: Profile?
+  package var profile: Profile? {
+    didSet {
+      travelDetector.up = profile?.travelRange(rising: true)
+      travelDetector.down = profile?.travelRange(rising: false)
+    }
+  }
   package var sensitivity = 1.0
+  /// Use the vibration-free travel detector when no profile is loaded (live use and new calibrations).
+  package var travelMode = false
+  private var travelDetector = TravelDetector()
+  private var travelFrames: [FeatureFrame] = []
   private var frames: [FeatureFrame] = []
   private var lastMotion = 0.0, quietSince: Double?, suppress = false
   private var warmStart: Double?
   var learningDirection = false
   private var pulseDetector = PulseDetector()
   // Persisted v1 templates encode vibration-defined edges. Keep their original segmentation.
-  private var usesPulses: Bool { profile == nil || profile?.signalVersion == 2 }
-  package init(profile: Profile? = nil) { self.profile = profile }
+  private var usesPulses: Bool { !usesTravel && (profile == nil || profile?.signalVersion == 2) }
+  private var usesTravel: Bool { profile?.signalVersion == 3 || (profile == nil && travelMode) }
+  package init(profile: Profile? = nil) {
+    self.profile = profile
+    travelDetector.up = profile?.travelRange(rising: true)
+    travelDetector.down = profile?.travelRange(rising: false)
+  }
   package mutating func reset() {
+    travelDetector.reset()
+    travelFrames = []
     pulseDetector = PulseDetector()
     frames = []
     warmStart = nil
     suppress = false
     quietSince = nil
   }
-  package var movementStart: Double? { usesPulses ? pulseDetector.movementStart : frames.first?.sample.time }
+  package var movementStart: Double? {
+    if usesTravel { return travelDetector.travelHint == nil ? nil : travelDetector.movementStart }
+    return usesPulses ? pulseDetector.movementStart : frames.first?.sample.time
+  }
   package var movementHint: EventType? {
+    if usesTravel { return travelDetector.travelHint }
     if profile?.directionOnly == true { return pulseDetector.travelHint }
     if usesPulses {
       guard let onset = pulseDetector.onset, let ref = profile?.up.first else { return nil }
@@ -138,8 +160,12 @@ package struct TransitionDetector {
     guard abs(mean) > 0.002 else { return nil }
     return mean * p.up[0].onset > 0 ? .up : .down
   }
-  package var isMoving: Bool { usesPulses ? pulseDetector.onset != nil : !frames.isEmpty }
+  package var isMoving: Bool {
+    if usesTravel { return travelDetector.travelHint != nil }
+    return usesPulses ? pulseDetector.onset != nil : !frames.isEmpty
+  }
   package mutating func consume(_ f: FeatureFrame) -> Detection? {
+    if usesTravel { return consumeTravel(f) }
     if usesPulses { return pulseDetector.consume(f, profile: profile, sensitivity: sensitivity, learningDirection: learningDirection) }
     let t = f.sample.time
     if warmStart == nil { warmStart = t }
@@ -176,6 +202,56 @@ package struct TransitionDetector {
     return Detection(
       type: result.0, confidence: result.1, start: active[0].sample.time, stop: lastMotion,
       decided: t, features: sig, reason: result.2)
+  }
+  /// Live state of the travel detector for display. Nil when an older profile is in use.
+  package var travel: TravelDetector? { usesTravel ? travelDetector : nil }
+  /// Calibration clips start with about a second of stillness. Arm sooner than a live stream.
+  package mutating func armTravelQuickly() {
+    travelDetector = TravelDetector(up: travelDetector.up, down: travelDetector.down, armDelay: 0.3)
+  }
+  /// Close a trip that ends near the end of a recorded clip.
+  package mutating func finishTravelClip() -> Detection? {
+    guard usesTravel, let (outcome, start, stop) = travelDetector.finishClip(),
+      case .trip(let measure) = outcome else { return nil }
+    let window = travelFrames.filter { $0.sample.time >= start && $0.sample.time <= stop }
+    guard !window.isEmpty else { return nil }
+    var signature = Signature(window)
+    signature.travel = measure
+    return Detection(type: measure.speed > 0 ? .ascending : .descending, confidence: 0.9, start: start, stop: stop,
+                     decided: stop, features: signature, reason: "Travel at clip end")
+  }
+  private mutating func consumeTravel(_ f: FeatureFrame) -> Detection? {
+    let t = f.sample.time
+    travelFrames.append(f)
+    // Keep enough history to cover a candidate opened up to four seconds before its trigger.
+    let keepFrom = travelDetector.isMoving ? (travelDetector.movementStart ?? t) - 1 : t - 6
+    if let first = travelFrames.first, first.sample.time < keepFrom {
+      travelFrames.removeFirst(travelFrames.prefix { $0.sample.time < keepFrom }.count)
+    }
+    guard let (outcome, start, stop) = travelDetector.consume(f.sample) else { return nil }
+    let window = travelFrames.filter { $0.sample.time >= start && $0.sample.time <= stop }
+    let frames = window.isEmpty ? [f] : window
+    var signature = Signature(frames)
+    let type: EventType, confidence: Double, reason: String
+    switch outcome {
+    case .trip(let measure):
+      signature.travel = measure
+      if travelDetector.matches(measure) {
+        type = measure.speed > 0 ? .ascending : .descending
+        confidence = 0.9
+        reason = String(format: "Travelled %.0f cm at %.0f mm/s", abs(measure.distance) * 100, abs(measure.speed) * 1000)
+      } else {
+        type = .uncertain
+        confidence = 0.5
+        reason = "Speed or distance differs from the calibrated desk"
+      }
+    case .lidMoved: (type, confidence, reason) = (.unrelated, 0.95, "Display lid moved")
+    case .rotated: (type, confidence, reason) = (.unrelated, 0.95, "Laptop rotation")
+    case .incomplete: (type, confidence, reason) = (.uncertain, 0, "Travel without a clear stop")
+    case .noTravel: return nil
+    }
+    return Detection(type: type, confidence: confidence, start: start, stop: stop, decided: t,
+                     features: signature, reason: reason)
   }
   package static func classify(_ s: Signature, profile: Profile?, travelHint: EventType? = nil) -> (EventType, Double, String) {
     if s.relocated { return (.unrelated, 0.95, "Orientation change or rapid rotation") }

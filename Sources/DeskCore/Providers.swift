@@ -64,16 +64,21 @@ package final class TimedProvider: SensorProvider {
 struct SensorStreamDecoder {
   private var pending = Data()
   private var needsHeader = true
+  /// DTS1 rows hold seven doubles. DTS2 appends the lid angle (NaN when unavailable).
+  private var columns = 7
 
   mutating func read(_ chunk: Data) throws -> [Sample] {
     pending.append(chunk)
     if needsHeader {
       guard pending.count >= 4 else { return [] }
-      guard pending.starts(with: "DTS1".utf8) else { throw Failure("Unrecognized sensor stream.") }
+      if pending.starts(with: "DTS1".utf8) { columns = 7 }
+      else if pending.starts(with: "DTS2".utf8) { columns = 8 }
+      else { throw Failure("Unrecognized sensor stream.") }
       pending.removeFirst(4)
       needsHeader = false
     }
-    let rowSize = 7 * MemoryLayout<UInt64>.size
+    let columns = columns
+    let rowSize = columns * MemoryLayout<UInt64>.size
     let count = pending.count / rowSize
     guard count > 0 else { return [] }
     let samples = try pending.withUnsafeBytes { bytes -> [Sample] in
@@ -87,7 +92,8 @@ struct SensorStreamDecoder {
         let accel = Vector(value(1), value(2), value(3))
         let g = Vector(value(4), value(5), value(6))
         let gyro = g.x.isNaN && g.y.isNaN && g.z.isNaN ? nil : g
-        let sample = Sample(value(0), accel, gyro, .other, .hardware)
+        let lid = columns == 8 && !value(7).isNaN ? value(7) : nil
+        let sample = Sample(value(0), accel, gyro, .other, .hardware, lid: lid)
         guard sample.valid else { throw Failure("Invalid sensor measurement.") }
         samples.append(sample)
       }

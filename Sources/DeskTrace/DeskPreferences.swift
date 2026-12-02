@@ -4,6 +4,7 @@ import SwiftUI
 struct DeskPreferences: View {
   @ObservedObject var m: Tracker
   @State private var reportingBug = false
+  @State private var reportingCalibration = false
   @GestureState private var preview: Int?
   private var sensitivity: Binding<Int> {
     Binding(get: { Int((m.settings.sensitivity * 20).rounded()) },
@@ -86,6 +87,7 @@ struct DeskPreferences: View {
           Button("Setup assistant") { m.panel = .setup }.disabled(m.source != .hardware)
           Button("Diagnostics") { m.panel = .diagnostics }
           Button("Report a bug…") { reportingBug = true }
+          Button("Report a calibration problem…") { reportingCalibration = true }
         }.buttonStyle(DeskPill())
       }.frame(maxWidth: .infinity, alignment: .leading)
         .padding(16).deskPaper()
@@ -110,5 +112,6 @@ struct DeskPreferences: View {
       Button { NSApp.terminate(nil) } label: { Label("Quit updownup", systemImage: "power") }
         .buttonStyle(DeskPill(kind: .quiet))
     }.sheet(isPresented: $reportingBug) { BugReportView(tracker: m, motion: m.bugMotion) }
+      .sheet(isPresented: $reportingCalibration) { CalibrationReportSheet(m: m) }
   }
 }

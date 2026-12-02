@@ -3,9 +3,8 @@ import SwiftUI
 
 struct DeskSetup: View {
   @ObservedObject var m: Tracker
-  @State private var step = 1
+  @State private var step = 0
   @State private var devices: [DeskAccessory]
-  @State private var calibrate = true
   @State private var previewFlight: DeskFlight?
   @State private var choice: Position?
   @State private var sit: Int
@@ -21,50 +20,72 @@ struct DeskSetup: View {
     _pause = State(initialValue: m.settings.pauseIdle)
   }
 
-  private var startCalibration: Bool { calibrate && m.online && m.detector.profile == nil }
+  /// Automatic detection is part of setup whenever the motion sensor works.
+  private var learnsDesk: Bool { m.online || m.calibrating || m.detector.profile != nil }
+  /// Step 0 is the welcome screen. Steps 1–3 are counted for the user.
+  private let lastStep = 3
+  private enum Page { case welcome, devices, position, calibration, rhythm }
+  private var page: Page {
+    switch step {
+    case 0: return .welcome
+    case 1: return .devices
+    // The guided calibration asks for the current height itself. Without a sensor, ask here.
+    case 2: return learnsDesk ? .calibration : .position
+    default: return .rhythm
+    }
+  }
+  /// Setup cannot finish without a desk profile while the sensor is available.
+  private var waitingForProfile: Bool { page == .calibration && m.online && m.detector.profile == nil }
+  private var waitingForPosition: Bool { page == .position && choice == nil }
+  /// Apply the position right away. Calibration later ends at sitting height and updates it again.
+  private func choose(_ position: Position) {
+    choice = position
+    m.correct(position)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
       WindowHeader {
-        Text("Step \(step) of 3").font(.subheadline.monospacedDigit()).foregroundStyle(Studio.muted)
+        if page != .welcome {
+          Text("Step \(step) of \(lastStep)").font(.subheadline.monospacedDigit()).foregroundStyle(Studio.muted)
+        }
         if !m.needsSetup {
           Button("Cancel") { m.panel = .today }.buttonStyle(DeskPill())
         }
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 16) {
-          HStack(spacing: 18) {
-            Text(step == 1 ? "Recognize your desk" : step == 2 ? "Set up desk motion" : "Choose your break rhythm")
-              .font(.system(size: 28, weight: .bold, design: .rounded))
-              .contentTransition(reduced ? .identity : .opacity)
-            Spacer()
-            MeerkatScene(standing: previewStanding, flight: previewFlight)
-              .frame(width: 174).clipShape(RoundedRectangle(cornerRadius: 12))
-          }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 22))
-            .foregroundStyle(Studio.ink)
+          if page != .welcome && page != .calibration {
+            HStack(spacing: 18) {
+              Text(page == .devices ? "Recognize your desk" : page == .position ? "Set up desk motion" : "Choose your break rhythm")
+                .font(.system(size: 28, weight: .bold, design: .rounded))
+                .contentTransition(reduced ? .identity : .opacity)
+              Spacer()
+              MeerkatScene(standing: previewStanding, flight: previewFlight)
+                .frame(width: 174).clipShape(RoundedRectangle(cornerRadius: 12))
+            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+              .background(.white.opacity(0.65), in: RoundedRectangle(cornerRadius: 22))
+              .foregroundStyle(Studio.ink)
+          }
           Group {
-            if step == 1 {
+            if page == .welcome {
+              WelcomePage()
+            } else if page == .devices {
               DeskDevicePicker(connected: m.accessories, selected: $devices).padding(14).deskPaper()
-            } else if step == 2 {
+            } else if page == .position {
               VStack(alignment: .leading, spacing: 10) {
-                Text("Desk position").font(.headline)
+                Text("Where is your desk right now?").font(.headline)
+                Text("Choose the current height so updownup starts timing the right position.")
+                  .font(.callout).foregroundStyle(Studio.muted)
                 HStack(spacing: 6) {
-                  DeskChoice(title: "Sitting", icon: "chair.fill", tint: Studio.violet, selected: choice == .sitting) { choice = .sitting }
-                  DeskChoice(title: "Standing", icon: "figure.stand", tint: Studio.teal, selected: choice == .standing) { choice = .standing }
-                  DeskChoice(title: "Leave as is", icon: "minus", tint: Studio.ink, selected: choice == nil) { choice = nil }
+                  DeskChoice(title: "Sitting", icon: "chair.fill", tint: Studio.violet, selected: choice == .sitting) { choose(.sitting) }
+                  DeskChoice(title: "Standing", icon: "figure.stand", tint: Studio.teal, selected: choice == .standing) { choose(.standing) }
                 }
               }.padding(14).deskPaper()
-              if m.detector.profile == nil && !m.online {
-                Label("Sensor unavailable · Manual tracking is ready", systemImage: "hand.tap")
-                Text("Choose Sitting or Standing above. You can check the sensor later in Settings → Diagnostics.").font(.callout)
-              } else if m.detector.profile == nil {
-                Toggle("Set up automatic direction tracking", isOn: $calibrate)
-                Text("Leave your Mac on the desk for two round trips. The guide records a rise and a descent twice. You can also track manually and calibrate later in Settings.")
-                  .font(.callout).foregroundStyle(Studio.muted)
-              } else {
-                Label("Your saved desk profile is ready.", systemImage: "checkmark.circle")
-              }
+              Label("Sensor unavailable · Manual tracking is ready", systemImage: "hand.tap")
+              Text("Choose Sitting or Standing above. You can check the sensor later in Settings → Diagnostics.").font(.callout)
+            } else if page == .calibration {
+              CalibrationGuide(m: m)
             } else {
               BreakRhythm(sitting: $sit, standing: $stand) { sitting, standing in
                 sit = sitting
@@ -76,20 +97,25 @@ struct DeskSetup: View {
         }.padding(24)
       }
       HStack(spacing: 10) {
-        if step > 1 {
-          Button { advance(to: step - 1) } label: { Label("Back", systemImage: "chevron.left") }
+        if step > 0 {
+          Button {
+            if page == .calibration && m.calibrating { m.cancelCalibration() }
+            advance(to: step - 1)
+          } label: { Label("Back", systemImage: "chevron.left") }
             .buttonStyle(DeskPill(kind: .quiet))
         }
         Spacer()
         Button {
-          if step < 3 { advance(to: step + 1) }
-          else { m.completeSetup(position: choice, sit: sit, stand: stand, pauseIdle: pause, devices: devices, openCalibration: startCalibration) }
+          if step < lastStep { advance(to: step + 1) }
+          else { m.completeSetup(position: nil, sit: sit, stand: stand, pauseIdle: pause, devices: devices, openCalibration: false) }
         } label: {
           HStack(spacing: 14) {
-            Text(step < 3 ? "Continue" : startCalibration ? "Finish & open calibration" : "Finish setup")
-            Image(systemName: step < 3 ? "arrow.right" : "checkmark").accessibilityHidden(true)
+            Text(page == .welcome ? "Get started" : waitingForPosition ? "Choose a position to continue"
+                 : waitingForProfile ? "Finish both trips to continue" : step < lastStep ? "Continue" : "Finish setup")
+            Image(systemName: step < lastStep ? "arrow.right" : "checkmark").accessibilityHidden(true)
           }
         }.buttonStyle(DeskPill(kind: .primary)).keyboardShortcut(.defaultAction)
+          .disabled(waitingForPosition || waitingForProfile || m.calibrating)
       }.padding(.horizontal, 24).padding(.vertical, 12)
         .background(.white.opacity(0.48))
     }
@@ -99,7 +125,9 @@ struct DeskSetup: View {
         previewFlight = DeskFlight(rising: high, began: ProcessInfo.processInfo.systemUptime)
       }
   }
-  private var previewStanding: Bool { step == 3 || choice == .standing }
+  private var previewStanding: Bool {
+    page == .rhythm || choice == .standing || (page == .calibration && m.state.stable == .standing)
+  }
   private func advance(to step: Int) {
     withAnimation(reduced ? nil : .easeInOut(duration: 0.2)) { self.step = step }
   }

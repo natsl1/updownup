@@ -41,6 +41,21 @@ func command(_ a: [String]) throws {
     let fit = a.first == "fit-direction" ? CalibrationEngine.directionReference : CalibrationEngine.replayReference
     let profile = try fit(up, down, .hardware)
     try JSONEncoder().encode(profile).write(to: URL(fileURLWithPath: a[1]), options: .atomic)
+  case "fit-travel" where a.count >= 4 && a.count % 2 == 0:
+    // Signal version 3: one or more rise/descent pairs, measured from velocity.
+    var up: [Signature] = [], down: [Signature] = []
+    for (i, path) in a.dropFirst(2).enumerated() {
+      let rising = i.isMultiple(of: 2)
+      let sig = try CalibrationEngine.travelSignature(try CSV.load(URL(fileURLWithPath: path)), rising: rising)
+      if let m = sig.travel {
+        print(String(format: "%@  %@  %.0f mm/s  %.0f cm  ramps %.1f/%.1f s", rising ? "UP  " : "DOWN",
+                     URL(fileURLWithPath: path).lastPathComponent, m.speed * 1000, m.distance * 100, m.rampUp, m.rampDown))
+      }
+      if rising { up.append(sig) } else { down.append(sig) }
+    }
+    guard let profile = try CalibrationEngine.travelProfile(up: up, down: down) else { throw Failure("Need both directions.") }
+    let encoder = JSONEncoder()
+    try encoder.encode(profile).write(to: URL(fileURLWithPath: a[1]))
   case "replay", "trace":
     guard a.count >= 3 else { throw Failure("Expected a profile and one or more CSV files.") }
     let profile = try RecordingInput.json(Profile.self, at: URL(fileURLWithPath: a[1]))
@@ -62,8 +77,8 @@ func command(_ a: [String]) throws {
       for e in events {
         print(
           String(
-            format: "  %.2f–%.2f s  %@  match %.3f", e.start - samples[0].time,
-            e.stop - samples[0].time, e.type.rawValue, e.confidence))
+            format: "  %.2f–%.2f s  %@  match %.3f  %@", e.start - samples[0].time,
+            e.stop - samples[0].time, e.type.rawValue, e.confidence, e.reason))
       }
     }
   case "evaluate" where a.count == 3:
@@ -107,7 +122,7 @@ func command(_ a: [String]) throws {
     try diagnostics(samples)
   default:
     throw Failure(
-      "deskdiag inspect FILE | synthetic FILE | record LABEL SECONDS FILE | evaluate PROFILE MANIFEST | fit-replay OUT UP DOWN [UP DOWN ...] | fit-direction OUT UP DOWN UP DOWN [UP DOWN ...] | replay PROFILE FILE ... | trace PROFILE FILE ..."
+      "deskdiag inspect FILE | synthetic FILE | record LABEL SECONDS FILE | evaluate PROFILE MANIFEST | fit-replay OUT UP DOWN [UP DOWN ...] | fit-direction OUT UP DOWN UP DOWN [UP DOWN ...] | fit-travel OUT UP DOWN [UP DOWN ...] | replay PROFILE FILE ... | trace PROFILE FILE ..."
     )
   }
 }

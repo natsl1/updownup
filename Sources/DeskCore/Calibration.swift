@@ -62,10 +62,29 @@ package struct Profile: Codable {
     directionOnly != true && replayOnly == true && signalVersion == 2 && validTemplates(minimum: 1)
   }
   package var validForLiveDirection: Bool {
+    if signalVersion == 3 { return validTravel }
     guard directionOnly == true, replayOnly == false, signalVersion == 2, origin == .hardware,
       validTemplates(minimum: 2)
     else { return false }
     return directionExamplesAgree(up) && directionExamplesAgree(down)
+  }
+
+  /// Signal version 3: trips measured from velocity. Each needs a speed and a distance,
+  /// rises go up and descents go down.
+  package var validTravel: Bool {
+    guard signalVersion == 3, directionOnly == true, replayOnly == false, origin == .hardware,
+      (1...5).contains(up.count), (1...5).contains(down.count)
+    else { return false }
+    return up.allSatisfy { ($0.travel?.speed ?? 0) > 0 && ($0.travel?.distance ?? 0) > 0 }
+      && down.allSatisfy { ($0.travel?.speed ?? 0) < 0 && ($0.travel?.distance ?? 0) < 0 }
+  }
+  /// Calibrated speed and distance magnitudes for one direction.
+  package func travelRange(rising: Bool) -> TravelDetector.Range? {
+    guard signalVersion == 3 else { return nil }
+    let measures = (rising ? up : down).compactMap(\.travel)
+    guard !measures.isEmpty else { return nil }
+    let speeds = measures.map { abs($0.speed) }, distances = measures.map { abs($0.distance) }
+    return TravelDetector.Range(speed: speeds.min()!...speeds.max()!, distance: distances.min()!...distances.max()!)
   }
 
   fileprivate func directionExamplesAgree(_ group: [Signature]) -> Bool {
@@ -123,6 +142,56 @@ package enum CalibrationEngine {
       )
     }
     return e.features
+  }
+  /// Velocity-based trip for signal version 3 calibration. Needs no motor vibration.
+  package static func travelSignature(_ clip: [Sample], rising: Bool) throws -> Signature {
+    guard let first = clip.first, clip.allSatisfy({ $0.origin == first.origin && $0.valid }),
+      zip(clip, clip.dropFirst()).allSatisfy({ $1.time > $0.time && $1.time - $0.time < 0.2 })
+    else {
+      throw Failure("Capture interrupted or invalid. Record the whole trip again.")
+    }
+    var detector = TransitionDetector()
+    detector.travelMode = true
+    detector.armTravelQuickly()
+    var processor = SignalProcessor()
+    var events: [Detection] = []
+    for sample in clip {
+      if let frame = processor.process(sample), let e = detector.consume(frame) { events.append(e) }
+    }
+    if let e = detector.finishTravelClip() { events.append(e) }
+    if events.contains(where: { $0.reason == "Display lid moved" }) {
+      throw Failure("The display moved during the trip. Keep the lid still and record this trip again.")
+    }
+    if events.contains(where: { $0.reason == "Laptop rotation" }) {
+      throw Failure("The Mac turned or tilted. Leave it in place on the desk and record this trip again.")
+    }
+    let trips = events.filter { $0.features.travel != nil }
+    guard trips.count == 1, let trip = trips.first, let measure = trip.features.travel else {
+      throw Failure(
+        trips.isEmpty
+          ? "Couldn’t find a complete rise or descent. Keep the desk still for a second before it moves and two seconds after it stops. If the desk moved, place the Mac directly on the desktop rather than on a stand or mat."
+          : "More than one movement was recorded. Record a single trip."
+      )
+    }
+    guard (measure.speed > 0) == rising else {
+      throw Failure(rising ? "That trip went down. Start at sitting height and raise the desk." : "That trip went up. Start at standing height and lower the desk.")
+    }
+    return trip.features
+  }
+  /// One rise and one descent are enough. Extra trips must agree with each other.
+  package static func travelProfile(up: [Signature], down: [Signature]) throws -> Profile? {
+    for (group, name) in [(up, "rises"), (down, "descents")] where group.count > 1 {
+      let speeds = group.compactMap { $0.travel.map { abs($0.speed) } }
+      let distances = group.compactMap { $0.travel.map { abs($0.distance) } }
+      guard let s = speeds.min(), let S = speeds.max(), let d = distances.min(), let D = distances.max(),
+        S / s <= 1.5, D / d <= 1.6
+      else { throw Failure("The \(name) didn’t agree. Record this trip again from the same height.") }
+    }
+    guard !up.isEmpty, !down.isEmpty else { return nil }
+    let p = Profile(directionOnly: true, replayOnly: false, signalVersion: 3, origin: .hardware,
+                    up: up, down: down, created: Date())
+    guard p.validTravel else { throw Failure("The rise and descent could not confirm both directions.") }
+    return p
   }
   /// A small calibration set may be used to study replay, but never as a live validated profile.
   package static func replayReference(up: [Signature], down: [Signature], origin: Origin) throws

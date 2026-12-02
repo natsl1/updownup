@@ -95,3 +95,15 @@ If diagnostics reports no samples, use **Reconnect sensors**, then run the eight
 - [Architecture and detector decisions](architecture.md)
 - [Measured results and outstanding validation](validation.md)
 - [Settings and the support card](screenshots/settings.png) · [Diagnostics](screenshots/diagnostics.png)
+
+### Profile the running app for one hour
+
+Keep updownup running and use your Mac as usual. From the repository root, run:
+
+```sh
+python3 scripts/profile-live.py --output "$HOME/Library/Logs/updownup/performance/$(date +%Y%m%d-%H%M%S)-manual"
+```
+
+The collector samples every five seconds for one hour. Keep the terminal open for this command. Each run needs a new output directory. Use `--app /Applications/updownup.app` if the app is installed system-wide. `samples.csv` contains readings for the app, its bundled sensor helper, and their total. `summary.json` updates during the run and ends with status `finished`.
+
+CPU is calculated from user and system CPU time, with 100% equal to one fully occupied core. Physical footprint includes compressed memory charged to the process. RSS measures resident memory and is reported separately. A sleeping Mac, missing process or process restart can leave gaps. Use `coverage_s` alongside the mean CPU figure.

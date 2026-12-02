@@ -20,14 +20,18 @@ func clockText(_ value: Double, padMinutes: Bool = false) -> String {
 }
 enum CalibrationMode {
   case direction, presets
-  var trips: Int { self == .direction ? 4 : 8 }
+  /// Direction tracking measures travel from velocity, so one rise and one descent suffice.
+  var trips: Int { self == .direction ? 2 : 8 }
 
   func profile(for clips: [Signature]) throws -> Profile? {
     let up = stride(from: 0, to: clips.count, by: 2).map { clips[$0] }
     let down = stride(from: 1, to: clips.count, by: 2).map { clips[$0] }
     switch self {
     case .direction:
-      return try CalibrationEngine.guidedDirectionProfile(up: up, down: down)
+      // Direction trips may start from either height. Group them by measured travel.
+      let rises = clips.filter { ($0.travel?.speed ?? 0) > 0 }
+      let descents = clips.filter { ($0.travel?.speed ?? 0) < 0 }
+      return try CalibrationEngine.travelProfile(up: rises, down: descents)
     case .presets:
       guard clips.count == 6 || clips.count == trips else { return nil }
       let trained = try CalibrationEngine.train(up: Array(up.prefix(3)), down: Array(down.prefix(3)), origin: .hardware)
@@ -93,7 +97,11 @@ final class Tracker: ObservableObject {
   @Published var label = DeskCore.Label.other
   @Published var scenario = "Normal input"
   var state = DeskStateManager(), reminder = ReminderEngine()
-  var processor = SignalProcessor(), detector = TransitionDetector()
+  var processor = SignalProcessor(), detector: TransitionDetector = {
+    var d = TransitionDetector()
+    d.travelMode = true
+    return d
+  }()
   var source = Source.hardware, origin = Origin.hardware,
     status = "Connecting to the motion sensors"
   var activity = Activity.active, online = false, events: [Detection] = [],
@@ -104,6 +112,19 @@ final class Tracker: ObservableObject {
   var trialDirectory: URL?
   var raw: [Sample]?, recordingLabel = DeskCore.Label.other
   private(set) var calibrationMode = CalibrationMode.direction
+  /// Direction calibration starts from the desk's current height. Preset calibration always rises first.
+  private(set) var calibrationStartsUp = true
+  /// Every saved trip of the current calibration, kept for the problem report.
+  struct CalibrationAttempt {
+    let direction: DeskCore.Label
+    let measure: TravelMeasure?
+    let error: String?
+    let file: String
+    let at: Date
+  }
+  private(set) var calibrationAttempts: [CalibrationAttempt] = []
+  /// Folder holding this calibration's raw trip recordings.
+  var calibrationFolder: URL { recordings.appendingPathComponent("calibration/\(calRun)") }
   var calibrationClips: [Signature] = [], calibrating = false, calCapture: [Sample]?, calNote = "",
     calRun = ""
   @Published private(set) var travelHint: Position?
@@ -160,7 +181,9 @@ final class Tracker: ObservableObject {
       {
         liveProfile = p
       }
-      needsSetup = !(settings.finishedSetup ?? (savedSettings != nil || liveProfile != nil || liveArchive.lastConfirmed != nil))
+      // Setup now records the chosen position before it finishes, so a saved position alone
+      // does not mean setup is complete.
+      needsSetup = !(settings.finishedSetup ?? (savedSettings != nil || liveProfile != nil))
       storageReady = true
     } catch {
       note =
@@ -415,6 +438,8 @@ final class Tracker: ObservableObject {
     let reference = source == .replay ? replayReference : nil
     detector = TransitionDetector(
       profile: reference ?? (origin == .hardware ? liveProfile : demoProfile))
+    // Live desks use the vibration-free travel detector unless an older profile is loaded.
+    detector.travelMode = origin == .hardware
     state = DeskStateManager(archive: source == .hardware ? liveArchive : Archive(),
                              restorePosition: source == .hardware)
     reminder.reset()
@@ -781,6 +806,8 @@ final class Tracker: ObservableObject {
     } catch { note = error.localizedDescription }
     objectWillChange.send()
   }
+  /// Where a new calibration would begin: standing only when the desk is known to be up.
+  var calibrationStartsStanding: Bool { state.stable == .standing }
   func beginCalibration(mode: CalibrationMode = .direction) {
     guard source == .hardware && online && !calibrating else { return }
     guard storageReady else {
@@ -790,10 +817,15 @@ final class Tracker: ObservableObject {
     }
     detector.reset()
     detector.profile = nil
+    // The guide asks for a still desk right now. Learn gravity from it and arm quickly,
+    // so the live reading follows the very first trip.
+    detector.armTravelQuickly()
     travelHint = nil
     flight = nil
     state.moving = nil
     calibrationMode = mode
+    calibrationStartsUp = mode == .presets || !calibrationStartsStanding
+    calibrationAttempts = []
     calibrating = true
     calibrationClips = []
     calCapture = nil
@@ -801,11 +833,13 @@ final class Tracker: ObservableObject {
     calRun = UUID().uuidString
     objectWillChange.send()
   }
-  var calDirection: DeskCore.Label { calibrationClips.count.isMultiple(of: 2) ? .up : .down }
+  var calDirection: DeskCore.Label {
+    calibrationClips.count.isMultiple(of: 2) == calibrationStartsUp ? .up : .down
+  }
   func beginTrip() {
     guard calibrating, calCapture == nil, online else { return }
     calCapture = []
-    calNote = ""
+    // Keep the last failure visible while the trip is retried. A saved trip clears it.
     objectWillChange.send()
   }
   func finishTrip() {
@@ -814,15 +848,16 @@ final class Tracker: ObservableObject {
     let label = calDirection
     let index = calibrationClips.count
     for i in clip.indices { clip[i].label = label }
+    let file = "\(index+1)-\(label.rawValue)-\(UUID().uuidString.prefix(6)).csv"
     do {
-      let dir = recordings.appendingPathComponent("calibration/\(calRun)")
+      let dir = calibrationFolder
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-      try CSV.save(
-        clip,
-        to: dir.appendingPathComponent(
-          "\(index+1)-\(label.rawValue)-\(UUID().uuidString.prefix(6)).csv"))
+      try CSV.save(clip, to: dir.appendingPathComponent(file))
       guard clip.allSatisfy({ $0.origin == .hardware }) else { throw Failure("Live desk samples are required.") }
-      let sig = try CalibrationEngine.signature(clip, learningDirection: calibrationMode == .direction)
+      let sig = calibrationMode == .direction
+        ? try CalibrationEngine.travelSignature(clip, rising: label == .up)
+        : try CalibrationEngine.signature(clip)
+      calibrationAttempts.append(CalibrationAttempt(direction: label, measure: sig.travel, error: nil, file: file, at: Date()))
       let proposed = calibrationClips + [sig]
       let candidate: Profile?
       do {
@@ -842,11 +877,14 @@ final class Tracker: ObservableObject {
         detector.reset()
         detector.profile = candidate
         calibrating = false
-        correct(.sitting)
+        // The last trip leaves the desk at the opposite height from where calibration began.
+        correct(label == .up ? .standing : .sitting)
         calNote = calibrationMode == .direction ? "Direction tracking is ready." : "Desk presets are calibrated."
       }
       calibrationClips = proposed
+      if candidate == nil { calNote = "" }
     } catch {
+      calibrationAttempts.append(CalibrationAttempt(direction: label, measure: nil, error: error.localizedDescription, file: file, at: Date()))
       calNote = error.localizedDescription + " Retry from " + (label == .up ? "sitting" : "standing") + " height."
     }
     objectWillChange.send()

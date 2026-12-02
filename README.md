@@ -8,7 +8,7 @@ A menu bar meerkat for your standing desk. It tracks how long you sit or stand, 
 
 ## Install
 
-[Download updownup for Mac](https://github.com/natsl1/updownup/releases/download/v1.1.3/updownup-1.1.3.dmg) · Apple Silicon, macOS 14 or later.
+[Download updownup for Mac](https://github.com/natsl1/updownup/releases/download/v1.2.0/updownup-1.2.0.dmg) · Apple Silicon, macOS 14 or later.
 
 Open the DMG, drag **updownup** to **Applications**, then open the installed app. Updating a copy in `~/Applications`? Quit it first and replace it in the same folder.
 
@@ -16,11 +16,11 @@ Open the DMG, drag **updownup** to **Applications**, then open the installed app
 
 ## How it works
 
-Keep your MacBook on the moving desk. Raise and lower the desk twice during setup so updownup can learn what each direction feels like. Automatic detection has been tested on an M5 Pro MacBook Pro.
+Keep your MacBook on the moving desk. During setup, raise and lower the desk once so updownup can learn its speed and travel. Detection measures how fast and how far the desk moves instead of relying on motor vibration. Moving the display lid is ignored. Automatic detection has been tested on an M5 Pro MacBook Pro.
 
 ```mermaid
 flowchart TD
-    A["Desk moves with the MacBook"] --> B["Compare start, braking and travel time<br/>with your saved movements"]
+    A["Desk moves with the MacBook"] --> B["Measure speed and distance travelled<br/>and compare them with setup"]
     B -->|Rise matches| C["Start standing timer"]
     B -->|Descent matches| D["Start sitting timer"]
     B -->|Unclear| E["Keep posture and timer"]
