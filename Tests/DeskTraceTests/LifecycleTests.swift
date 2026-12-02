@@ -777,7 +777,8 @@ final class LifecycleTests: XCTestCase {
     XCTAssertEqual(model.state.elapsed, 4)
     model.updateDeskAccessories([other])
     deliver(samples)
-    model.tick()
+    // Pass the idle time explicitly. The real machine may have been idle long enough to pause tracking.
+    model.tick(idleSeconds: 0)
     model.correct(.sitting)
     XCTAssertFalse(model.online)
     XCTAssertTrue(model.events.isEmpty)
@@ -853,7 +854,7 @@ final class LifecycleTests: XCTestCase {
 }
 
 extension LifecycleTests {
-  func testFirstSetupLearnsDirectionFromTwoRoundTripsAndRetriesOnlyRejectedTrip() throws {
+  func testFirstSetupLearnsTravelFromOneRoundTripAndRetriesOnlyRejectedTrip() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let sensor = Sensor()
@@ -866,7 +867,8 @@ extension LifecycleTests {
     tracker.completeSetup(position: .sitting, sit: 30, stand: 5, pauseIdle: true, devices: [], openCalibration: true)
     XCTAssertEqual(tracker.panel, .calibration)
     tracker.beginCalibration()
-    XCTAssertEqual(tracker.calibrationMode.trips, 4)
+    XCTAssertEqual(tracker.calibrationMode.trips, 2)
+    XCTAssertEqual(tracker.calDirection, .up)
     let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent("recordings/desk-trips")
     func trip(_ id: String, capture: Bool = true) throws {
@@ -879,19 +881,22 @@ extension LifecycleTests {
       if capture { tracker.finishTrip() }
     }
     try trip("B")
-    try trip("B") // Wrong direction for the first descent.
+    XCTAssertEqual(tracker.calibrationAttempts.last?.measure.map { $0.speed > 0 }, true)
+    try trip("B") // A rise where the descent belongs.
     XCTAssertEqual(tracker.calDirection, .down)
     XCTAssertEqual(tracker.calibrationClips.count, 1)
     XCTAssertFalse(tracker.calNote.isEmpty)
-    try trip("A")
-    try trip("C")
+    XCTAssertNotNil(tracker.calibrationAttempts.last?.error)
     XCTAssertNil(try tracker.store.read(Profile.self, "profile.json"))
-    try trip("D")
+    try trip("A")
     XCTAssertFalse(tracker.calibrating)
+    XCTAssertEqual(tracker.state.stable, .sitting)
     let profile = try XCTUnwrap(tracker.store.read(Profile.self, "profile.json"))
+    XCTAssertEqual(profile.signalVersion, 3)
     XCTAssertTrue(profile.validForLiveDirection)
-    XCTAssertEqual(profile.up.count, 2)
-    XCTAssertEqual(profile.down.count, 2)
+    XCTAssertEqual(profile.up.count, 1)
+    XCTAssertEqual(profile.down.count, 1)
+    XCTAssertEqual(tracker.calibrationAttempts.count, 3)
     XCTAssertTrue(tracker.state.archive.completions.isEmpty)
     let profileFile = dir.appendingPathComponent("profile.json")
     let original = try Data(contentsOf: profileFile)
@@ -899,15 +904,29 @@ extension LifecycleTests {
     XCTAssertEqual(tracker.state.stable, .standing)
     try trip("D", capture: false)
     XCTAssertEqual(tracker.state.stable, .sitting)
-    XCTAssertEqual(tracker.state.archive.completions.count, 2)
     XCTAssertEqual(tracker.state.archive.durations?.up.count, 1)
     XCTAssertEqual(tracker.state.archive.durations?.down.count, 1)
     XCTAssertEqual(try Data(contentsOf: profileFile), original)
     let reopened = Tracker(directory: dir, testing: true, makeHardware: { Sensor() })
     reopened.live()
     XCTAssertEqual(reopened.detector.profile?.created, profile.created)
-    XCTAssertEqual(reopened.state.archive.completions.count, 2)
     reopened.stop()
+  }
+
+  func testCalibrationStartsWithADescentWhenTheDeskIsStanding() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let sensor = Sensor()
+    let tracker = Tracker(directory: dir, testing: true, makeHardware: { sensor })
+    tracker.start()
+    defer { tracker.stop() }
+    sensor.deliver?([Sample(100, Vector(0, 0, 1), nil, .other, .hardware)])
+    tracker.correct(.standing)
+    tracker.beginCalibration()
+    XCTAssertEqual(tracker.calDirection, .down)
+    tracker.cancelCalibration()
+    tracker.beginCalibration(mode: .presets)
+    XCTAssertEqual(tracker.calDirection, .up, "Preset calibration always rises first")
   }
 
   func testOptionalPresetCalibrationStillRequiresIndependentFourthPair() throws {

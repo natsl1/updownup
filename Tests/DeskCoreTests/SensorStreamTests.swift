@@ -28,9 +28,23 @@ final class SensorStreamTests: XCTestCase {
     }
   }
 
+  func testLidAngleStreamCarriesTheHingeAngle() throws {
+    var data = Data("DTS2".utf8)
+    for (t, lid) in [(1.0, 130.0), (1.0075, Double.nan)] {
+      for n in [t, 0, 0, 1, 0, 0, 0, lid] {
+        withUnsafeBytes(of: n.bitPattern.littleEndian) { data.append(contentsOf: $0) }
+      }
+    }
+    var decoder = SensorStreamDecoder()
+    let decoded = try decoder.read(data)
+    try decoder.finish()
+    XCTAssertEqual(decoded.map(\.lid), [130, nil])
+    XCTAssertEqual(decoded.map(\.time), [1.0, 1.0075])
+  }
+
   func testBrokenFramesCannotBecomeMeasurements() throws {
     var decoder = SensorStreamDecoder()
-    XCTAssertThrowsError(try decoder.read(Data("DTS2".utf8)))
+    XCTAssertThrowsError(try decoder.read(Data("DTS9".utf8)))
     for bad in [Vector(.nan, 0, 1), Vector(.infinity, 0, 0)] {
       var invalid = SensorStreamDecoder()
       XCTAssertThrowsError(try invalid.read(encode([Sample(1, .zero, bad, .other, .hardware)])))

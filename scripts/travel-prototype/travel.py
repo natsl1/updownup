@@ -69,6 +69,18 @@ class Fit:
             st = st + (e * R(self.P0, e - r2, e) - R(self.P1, e - r2, e)) / r2
         return st
 
+    def step(self, starts):
+        """Best pure bias step: v = b * max(0, t - s). Explains a sudden offset, not travel."""
+        best = None
+        end = self.t[-1] + 1
+        for s0 in starts:
+            xx = self._rng(self.P2, s0, end) - 2 * s0 * self._rng(self.P1, s0, end) + s0 * s0 * self._rng(self.P0, s0, end)
+            xv = self._rng(self.Q1, s0, end) - s0 * self._rng(self.Q0, s0, end)
+            if xx <= 1e-12: continue
+            sse = self.Svv - xv * xv / xx
+            if best is None or sse < best: best = sse
+        return best if best is not None else self.Svv
+
     def null(self):
         b = self.Sxv / self.Sxx
         return self.Svv - b * self.Sxv
@@ -182,14 +194,30 @@ class TrapezoidDetector:
         s_rng = np.arange(c['t0'], min(t - 0.8, c['trig'] + 1.5), 0.1)
         if len(s_rng) == 0: return
         on = f.best(s_rng, None, ongoing=True, bmax=0.0)
+        step = f.step(np.arange(c['t0'], t - 0.5, 0.1))
         good_on = on and abs(on['V']) >= 0.010 and abs(on['b']) <= 0.02 and on['sse'] <= 0.35 * null \
-            and math.sqrt(on['sse'] / on['n']) <= 0.3 * abs(on['V'])
+            and math.sqrt(on['sse'] / on['n']) <= 0.3 * abs(on['V']) and on['sse'] <= step
+        # A sudden sensor offset ramps velocity forever. Once that explains the data better than
+        # a launch that levels off, drop the candidate and learn the new gravity.
+        onb_early = f.best(s_rng, None, ongoing=True)
+        e_early = np.arange(max(c['t0'] + 1.5, t - 4.0), t - 0.5, 0.1)
+        tr_early = f.best(s_rng, e_early) if len(e_early) else None
+        travel_sse = min(x['sse'] for x in (on, onb_early, tr_early) if x) if (on or onb_early or tr_early) else null
+        if t - c['trig'] >= 4 and step <= 0.5 * travel_sse:
+            self.events.append(('unrelated', 'offset step', dict(start=round(c['trig'], 1), at=round(t, 1))))
+            self._rest_reset(t, 0.3)
+            self.cool = t + 0.2
+            return
         if good_on and not c['hinted'] and t - (on['s'] + on['r1']) >= 0.6:
             c['hinted'] = True; self.hints.append((t, 1 if on['V'] > 0 else -1))
         if t - c['trig'] > 6 and not c['hinted']:
-            # Nothing travel-like. Return to idle without discarding the gravity estimate,
-            # so a launch that begins now can still be caught.
             self.events.append(('unrelated', 'no cruise', dict(start=round(c['trig'], 1), at=round(t, 1))))
+            if step <= travel_sse:
+                # An offset explains it at least as well as travel: learn the new gravity.
+                self._rest_reset(t, 0.3)
+                self.cool = t + 0.2
+                return
+            # Otherwise keep the gravity estimate so a launch that begins now is still caught.
             self.cand = None
             self.hist = [x for x in self.hist if x[0] >= t - 5]
             return
@@ -201,7 +229,7 @@ class TrapezoidDetector:
         # Compare against "still travelling" with the same drift allowance. Drift alone must
         # not be mistaken for a gentle stop.
         onb = f.best(s_rng, None, ongoing=True)
-        ended = tr['sse'] <= 0.5 * (onb['sse'] if onb else null) and tr['sse'] <= 0.25 * null
+        ended = tr['sse'] <= 0.5 * (onb['sse'] if onb else null) and tr['sse'] <= 0.25 * null and tr['sse'] <= 0.5 * step
         if not ended:
             return
         V, s, e = tr['V'], tr['s'], tr['e']
@@ -216,7 +244,7 @@ class TrapezoidDetector:
             return  # Wait until the end of travel stays put as more rest arrives.
         if ok and self.profile:
             p = self.profile
-            ok = p['speed'][0] * 0.65 <= abs(V) <= p['speed'][1] * 1.35 and p['dist'][0] * 0.65 <= abs(dist) <= p['dist'][1] * 1.35
+            ok = p['speed'][0] * 0.65 <= abs(V) <= p['speed'][1] * 1.35 and 0.08 <= abs(dist) <= p['dist'][1] * 1.35
         info = dict(start=round(s, 1), dur=round(e - s, 1), speed=round(V * 1000, 1), dist=round(dist * 100, 1),
                     ramps=(tr['r1'], tr['r2']), bias_mg=round(tr['b'] / G * 1000, 2), rms=round(rms * 1000, 1))
         self._end(t, ('up' if V > 0 else 'down') if ok else 'uncertain', 'trip', info)

@@ -157,6 +157,10 @@ final class Tracker: ObservableObject {
   private lazy var demoProfile = try? CalibrationEngine.demoProfile()
   private var liveProfile: Profile?, liveArchive = Archive(),
     storageReady = false
+  /// The last trip rejected for an unfamiliar speed or distance. If the user then sets the
+  /// position it pointed to, the trip becomes a confirmed example in the profile.
+  private var rejectedTrip: (signature: Signature, rising: Bool, at: Double)?
+  static let correctionWindow = 120.0
   private var sensor: SensorProvider?, generation = 0, tickTimer: Timer?
   private var lastDate = Date(), lastTick = ProcessInfo.processInfo.systemUptime,
     lastDelivery = 0.0, lastFlush = 0.0, lastPaint = 0.0
@@ -609,6 +613,13 @@ final class Tracker: ObservableObject {
         events.insert(e, at: 0)
         if events.count > 25 { events.removeLast() }
         if !calibrating, let profile = detector.profile {
+          if profile.signalVersion == 3 && source == .hardware {
+            if e.type == .uncertain, let travel = e.features.travel {
+              rejectedTrip = (e.features, travel.speed > 0, sampleUptime)
+            } else if e.type == .ascending || e.type == .descending {
+              rejectedTrip = nil
+            }
+          }
           let previous = state.stable
           let beganSession = state.apply(e, directionOnly: detector.profile?.directionOnly == true)
           if beganSession && source == .hardware { state.recordTravel(e, profile: profile) }
@@ -735,12 +746,35 @@ final class Tracker: ObservableObject {
     let previous = state.stable
     state.set(p)
     logEvent("Manual position: \(p.rawValue)")
+    learnFromCorrection(to: p, from: previous)
     updateFlight(from: previous, detected: false)
     reminder.reset()
     notice = ""
     saveHistory()
     objectWillChange.send()
     onTick?()
+  }
+  /// A rejected trip followed by a manual change to the height it pointed to is a labelled example.
+  private func learnFromCorrection(to p: Position, from previous: Position,
+                                   now: Double = ProcessInfo.processInfo.systemUptime) {
+    guard let trip = rejectedTrip else { return }
+    rejectedTrip = nil
+    guard !calibrating, storageReady, source == .hardware, previous != p,
+      now - trip.at <= Self.correctionWindow, p == (trip.rising ? .standing : .sitting),
+      let profile = liveProfile, detector.profile?.signalVersion == 3,
+      let learned = profile.learning(trip.signature, rising: trip.rising)
+    else { return }
+    do {
+      try store.write(learned, "profile.json")
+    } catch {
+      note = error.localizedDescription
+      return
+    }
+    liveProfile = learned
+    detector.profile = learned
+    let measure = trip.signature.travel
+    logEvent(String(format: "Learned a %@ from your correction · %.0f cm at %.0f mm/s",
+                    trip.rising ? "rise" : "descent", abs(measure?.distance ?? 0) * 100, abs(measure?.speed ?? 0) * 1000))
   }
   func snooze() {
     reminder.snooze(elapsed: state.elapsed, minutes: 10)
@@ -810,6 +844,7 @@ final class Tracker: ObservableObject {
   var calibrationStartsStanding: Bool { state.stable == .standing }
   func beginCalibration(mode: CalibrationMode = .direction) {
     guard source == .hardware && online && !calibrating else { return }
+    rejectedTrip = nil
     guard storageReady else {
       calNote = "Resolve the local data error before starting calibration."
       objectWillChange.send()

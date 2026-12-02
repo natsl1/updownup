@@ -14,7 +14,7 @@ final class ReleaseInputTests: XCTestCase {
       XCTAssertLessThan(try XCTUnwrap(samples.last).time, 120, file.lastPathComponent)
       count += 1
     }
-    XCTAssertEqual(count, 5)
+    XCTAssertEqual(count, 6)
     let profile = try RecordingInput.json(Profile.self, at: root.appendingPathComponent("desk-trips/replay-profile.json"))
     XCTAssertEqual(profile.created.timeIntervalSinceReferenceDate, 0)
   }

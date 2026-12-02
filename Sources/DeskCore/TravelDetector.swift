@@ -63,6 +63,22 @@ struct TravelFit {
     return j > i ? a[j] - a[i] : 0
   }
 
+  /// Residual of the best sudden sensor offset, v = b · max(0, t − s). A bump of the desk or an
+  /// object set on it can shift gravity a little. The velocity then ramps without levelling off.
+  func offsetSSE(starts: [Double]) -> Double {
+    guard let last = t.last else { return svv }
+    let open = last + 1
+    var best = svv
+    for absoluteStart in starts {
+      let s = absoluteStart - origin
+      let xx = range(p2, s, open) - 2 * s * range(p1, s, open) + s * s * range(p0, s, open)
+      let xv = range(q1, s, open) - s * range(q0, s, open)
+      guard xx > 1e-12 else { continue }
+      best = min(best, svv - xv * xv / xx)
+    }
+    return best
+  }
+
   /// Residual of a pure drift, the "nothing happened" explanation.
   var nullSSE: Double { sxx > 0 ? svv - sxv * sxv / sxx : svv }
 
@@ -321,9 +337,14 @@ package struct TravelDetector {
     let starts = stride(from: c.opened, to: min(t - 0.8, c.triggered + 1.5), by: 0.1).map { $0 }
     guard !starts.isEmpty else { return nil }
 
+    let offset = fit.offsetSSE(starts: stride(from: c.opened, to: t - 0.5, by: 0.1).map { $0 })
+
     // Travel hint: launched and holding speed, judged without drift so the sign is reliable.
+    // A launch must also explain the data better than a sensor offset.
     let on = fit.best(starts: starts, ends: nil, maximumBias: 0)
-    let holding = on.map { abs($0.speed) >= Self.minimumSpeed && $0.sse <= 0.35 * null && $0.rms <= 0.3 * abs($0.speed) } ?? false
+    let holding = on.map {
+      abs($0.speed) >= Self.minimumSpeed && $0.sse <= 0.35 * null && $0.rms <= 0.3 * abs($0.speed) && $0.sse <= offset
+    } ?? false
     liveSpeed = holding ? on?.speed : nil
     if c.hint == nil, holding, let on, t - (on.start + on.rampUp) >= 0.6 {
       c.hint = on.speed > 0 ? .up : .down
@@ -331,17 +352,31 @@ package struct TravelDetector {
       travelHint = c.hint
       candidate = c
     }
+    // The best travel explanation so far: launching, travelling with drift, or a finished trip.
+    let travelling = fit.best(starts: starts, ends: nil, maximumBias: Self.maximumBias)
+    let recentEnds = stride(from: max(c.opened + 1.5, t - 4), to: t - 0.5, by: 0.1).map { $0 }
+    let trip = recentEnds.isEmpty ? nil : fit.best(starts: starts, ends: recentEnds, maximumBias: Self.maximumBias)
+    let travelSSE = [on, travelling, trip].compactMap { $0?.sse }.min() ?? null
+    if t - c.triggered >= 4 && offset <= 0.5 * travelSSE {
+      // Velocity keeps ramping: a sensor offset, not a desk. Learn the new gravity.
+      restart(at: t, settle: 0.3)
+      return (.noTravel, c.opened, t)
+    }
     if c.hint == nil && t - c.triggered > 6 {
+      if offset <= travelSSE {
+        restart(at: t, settle: 0.3)
+        return (.noTravel, c.opened, t)
+      }
       // Nothing travel-like. Keep the gravity estimate so a launch starting now is still caught.
       candidate = nil
       liveSpeed = nil
       history.removeFirst(history.prefix { t - $0.time > 5 }.count)
       return (.noTravel, c.opened, t)
     }
-    return finish(fit: fit, null: null, starts: starts, at: t, final: false)
+    return finish(fit: fit, null: null, offset: offset, starts: starts, at: t, final: false)
   }
 
-  private mutating func finish(fit: TravelFit, null: Double, starts: [Double], at t: Double, final: Bool)
+  private mutating func finish(fit: TravelFit, null: Double, offset: Double, starts: [Double], at t: Double, final: Bool)
     -> (Outcome, start: Double, stop: Double)?
   {
     guard var c = candidate else { return nil }
@@ -350,7 +385,7 @@ package struct TravelDetector {
     guard !ends.isEmpty, let trip = fit.best(starts: starts, ends: ends, maximumBias: Self.maximumBias) else { return nil }
     // Compare against "still travelling" with the same drift allowance, so drift is not a gentle stop.
     let travelling = fit.best(starts: starts, ends: nil, maximumBias: Self.maximumBias)
-    guard trip.sse <= 0.5 * (travelling?.sse ?? null), trip.sse <= 0.25 * null else { return nil }
+    guard trip.sse <= 0.5 * (travelling?.sse ?? null), trip.sse <= 0.25 * null, trip.sse <= 0.5 * offset else { return nil }
     let complete = abs(trip.speed) >= Self.minimumSpeed && trip.rms <= 0.3 * abs(trip.speed)
       && abs(trip.distance) >= Self.minimumDistance && trip.end - trip.start >= 2
     let previousEnd = c.lastEnd
@@ -372,14 +407,17 @@ package struct TravelDetector {
     let fit = TravelFit(times: times, velocity: velocity)
     let starts = stride(from: c.opened, to: min(t - 0.8, c.triggered + 1.5), by: 0.1).map { $0 }
     guard !starts.isEmpty else { return nil }
-    return finish(fit: fit, null: fit.nullSSE, starts: starts, at: t, final: true)
+    let offset = fit.offsetSSE(starts: stride(from: c.opened, to: t - 0.5, by: 0.1).map { $0 })
+    return finish(fit: fit, null: fit.nullSSE, offset: offset, starts: starts, at: t, final: true)
   }
 
-  /// Whether a measured trip fits the calibrated range for its direction (±35%).
+  /// Whether a measured trip fits the calibrated range for its direction.
+  /// Speed identifies the desk (±35%). A desk can stop anywhere along its travel, so distance
+  /// only needs the 8 cm minimum and may exceed the longest calibrated trip by 35%.
   package func matches(_ m: TravelMeasure) -> Bool {
     guard let range = m.speed > 0 ? up : down else { return true }
     let speed = abs(m.speed), distance = abs(m.distance)
     return speed >= range.speed.lowerBound * 0.65 && speed <= range.speed.upperBound * 1.35
-      && distance >= range.distance.lowerBound * 0.65 && distance <= range.distance.upperBound * 1.35
+      && distance >= Self.minimumDistance && distance <= range.distance.upperBound * 1.35
   }
 }

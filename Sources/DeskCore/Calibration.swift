@@ -113,6 +113,28 @@ package struct Profile: Codable {
   }
 }
 extension Profile {
+  /// Most examples kept per direction. The calibrated trip is always kept.
+  package static let maximumTravelExamples = 5
+
+  /// Adds a trip the user confirmed by correcting the position after it was rejected.
+  /// Returns nil when the trip cannot belong to this desk: wrong sign, or a speed far outside
+  /// what calibration measured (more than 2× either way), which a correction should not widen.
+  package func learning(_ trip: Signature, rising: Bool) -> Profile? {
+    guard validTravel, let measure = trip.travel, (measure.speed > 0) == rising,
+      (measure.distance > 0) == rising, abs(measure.distance) >= TravelDetector.minimumDistance,
+      let range = travelRange(rising: rising)
+    else { return nil }
+    let speed = abs(measure.speed)
+    guard speed >= range.speed.lowerBound / 2, speed <= range.speed.upperBound * 2 else { return nil }
+    var group = rising ? up : down
+    group.append(trip)
+    // Drop the oldest learned example, never the first calibrated one.
+    if group.count > Self.maximumTravelExamples { group.remove(at: 1) }
+    let p = Profile(directionOnly: directionOnly, replayOnly: replayOnly, signalVersion: signalVersion,
+                    origin: origin, up: rising ? group : up, down: rising ? down : group, created: created)
+    return p.validTravel ? p : nil
+  }
+
   package init(validating previous: Profile, at date: Date) {
     self.init(
       directionOnly: previous.directionOnly, replayOnly: previous.replayOnly, signalVersion: previous.signalVersion,
