@@ -1,6 +1,14 @@
 import ServiceManagement
 import SwiftUI
 
+/// Version and build from the app bundle, or "Development build" when run outside one.
+var appVersion: String {
+  let info = Bundle.main.infoDictionary
+  guard let version = info?["CFBundleShortVersionString"] as? String else { return "Development build" }
+  let build = info?["CFBundleVersion"] as? String
+  return "Version \(version)" + (build.map { " (\($0))" } ?? "")
+}
+
 struct DeskPreferences: View {
   @ObservedObject var m: Tracker
   @State private var reportingBug = false
@@ -77,8 +85,6 @@ struct DeskPreferences: View {
           Spacer()
           Text("More sensitive")
         }.font(.caption).foregroundStyle(Studio.muted)
-        Divider()
-        Button("Calibrate desk") { m.panel = .calibration }.buttonStyle(DeskPill())
       }.padding(16).deskPaper()
 
       VStack(alignment: .leading, spacing: 12) {
@@ -109,8 +115,13 @@ struct DeskPreferences: View {
           .contentShape(RoundedRectangle(cornerRadius: 17))
       }.buttonStyle(.plain).help("Buy Me a Coffee")
 
-      Button { NSApp.terminate(nil) } label: { Label("Quit updownup", systemImage: "power") }
-        .buttonStyle(DeskPill(kind: .quiet))
+      HStack {
+        Button { NSApp.terminate(nil) } label: { Label("Quit updownup", systemImage: "power") }
+          .buttonStyle(DeskPill(kind: .quiet))
+        Spacer()
+        Text(appVersion).font(.caption.monospacedDigit()).foregroundStyle(Studio.muted)
+          .textSelection(.enabled).accessibilityLabel("App version " + appVersion)
+      }
     }.sheet(isPresented: $reportingBug) { BugReportView(tracker: m, motion: m.bugMotion) }
       .sheet(isPresented: $reportingCalibration) { CalibrationReportSheet(m: m, worked: m.detector.profile != nil) }
   }

@@ -10,6 +10,9 @@ struct DeskSetup: View {
   @State private var sit: Int
   @State private var stand: Int
   @State private var pause: Bool
+  /// Setup always records the desk again, even when a profile is saved. This turns true once
+  /// both trips of this setup have been saved, so going back and forth doesn't ask again.
+  @State private var recalibrated = false
   @Environment(\.accessibilityReduceMotion) private var reduced
 
   init(m: Tracker) {
@@ -34,8 +37,8 @@ struct DeskSetup: View {
     default: return .rhythm
     }
   }
-  /// Setup cannot finish without a desk profile while the sensor is available.
-  private var waitingForProfile: Bool { page == .calibration && m.online && m.detector.profile == nil }
+  /// Setup cannot continue past calibration without new trips while the sensor is available.
+  private var waitingForProfile: Bool { page == .calibration && m.online && !recalibrated }
   private var waitingForPosition: Bool { page == .position && choice == nil }
   /// Apply the position right away. Calibration later ends at sitting height and updates it again.
   private func choose(_ position: Position) {
@@ -50,7 +53,11 @@ struct DeskSetup: View {
           Text("Step \(step) of \(lastStep)").font(.subheadline.monospacedDigit()).foregroundStyle(Studio.muted)
         }
         if !m.needsSetup {
-          Button("Cancel") { m.panel = .today }.buttonStyle(DeskPill())
+          Button("Cancel") {
+            // Leaving setup keeps the saved profile. A calibration in progress is discarded.
+            if m.calibrating { m.cancelCalibration() }
+            m.panel = .today
+          }.buttonStyle(DeskPill())
         }
       }
       ScrollView {
@@ -85,7 +92,7 @@ struct DeskSetup: View {
               Label("Sensor unavailable · Manual tracking is ready", systemImage: "hand.tap")
               Text("Choose Sitting or Standing above. You can check the sensor later in Settings → Diagnostics.").font(.callout)
             } else if page == .calibration {
-              CalibrationGuide(m: m)
+              CalibrationGuide(m: m, finished: recalibrated) { recalibrated = true }
             } else {
               BreakRhythm(sitting: $sit, standing: $stand) { sitting, standing in
                 sit = sitting
@@ -107,7 +114,7 @@ struct DeskSetup: View {
         Spacer()
         Button {
           if step < lastStep { advance(to: step + 1) }
-          else { m.completeSetup(position: nil, sit: sit, stand: stand, pauseIdle: pause, devices: devices, openCalibration: false) }
+          else { m.completeSetup(position: nil, sit: sit, stand: stand, pauseIdle: pause, devices: devices) }
         } label: {
           HStack(spacing: 14) {
             Text(page == .welcome ? "Get started" : waitingForPosition ? "Choose a position to continue"

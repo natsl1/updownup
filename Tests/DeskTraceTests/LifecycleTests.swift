@@ -812,8 +812,8 @@ final class LifecycleTests: XCTestCase {
     defer { m.stop() }
     m.updateDeskAccessories([display, webcam])
     m.completeSetup(position: .sitting, sit: 30, stand: 5, pauseIdle: true,
-                    devices: [display, webcam], openCalibration: true)
-    XCTAssertEqual(m.panel, .calibration)
+                    devices: [display, webcam])
+    XCTAssertEqual(m.panel, .today)
     XCTAssertFalse(m.calibrating)
     m.updateDeskAccessories([webcam])
     XCTAssertFalse(m.awayFromDesk)
@@ -833,7 +833,7 @@ final class LifecycleTests: XCTestCase {
     XCTAssertTrue(m.needsSetup)
     XCTAssertEqual(m.settings.sitMinutes, 30)
     XCTAssertEqual(m.settings.standMinutes, 5)
-    m.completeSetup(position: .standing, sit: 40, stand: 8, pauseIdle: false, devices: [], openCalibration: false)
+    m.completeSetup(position: .standing, sit: 40, stand: 8, pauseIdle: false, devices: [])
     let restored = Tracker(directory: dir, testing: true)
     XCTAssertFalse(restored.needsSetup)
     XCTAssertEqual(restored.settings.standMinutes, 8)
@@ -864,8 +864,8 @@ extension LifecycleTests {
     let send = try XCTUnwrap(sensor.deliver)
     var t = 100.0
     send([Sample(t, Vector(0, 0, 1), nil, .other, .hardware)])
-    tracker.completeSetup(position: .sitting, sit: 30, stand: 5, pauseIdle: true, devices: [], openCalibration: true)
-    XCTAssertEqual(tracker.panel, .calibration)
+    tracker.completeSetup(position: .sitting, sit: 30, stand: 5, pauseIdle: true, devices: [])
+    XCTAssertEqual(tracker.panel, .today)
     tracker.beginCalibration()
     XCTAssertEqual(tracker.calibrationMode.trips, 2)
     XCTAssertEqual(tracker.calDirection, .up)

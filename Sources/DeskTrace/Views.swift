@@ -98,7 +98,7 @@ struct PositionPicker: View {
       Text(instruction)
         .font(.subheadline).foregroundStyle(Studio.muted)
       PositionChoices(m: m, height: 54)
-      if m.calibrating { Button("Return to calibration") { m.panel = .calibration }.buttonStyle(DeskPill()) }
+      if m.calibrating { Button("Return to calibration") { m.panel = .setup }.buttonStyle(DeskPill()) }
     }.padding(14).deskPaper()
   }
 }
@@ -135,7 +135,7 @@ struct Console: View {
           }
           ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-              if m.panel == .diagnostics || m.panel == .calibration {
+              if m.panel == .diagnostics {
                 Button { m.panel = .settings } label: { Label("Settings", systemImage: "chevron.left") }
                   .buttonStyle(DeskPill(kind: .quiet)).accessibilityLabel("Back to Settings")
               }
@@ -155,10 +155,9 @@ struct Console: View {
                 Text("Daily totals").font(.headline)
                 DayMetrics(day: m.state.summary(on: Date()))
                 if m.detector.profile == nil && m.source == .hardware {
-                  Button("Set up automatic detection") { m.panel = .calibration }.buttonStyle(DeskPill())
+                  Button("Set up automatic detection") { m.panel = .setup }.buttonStyle(DeskPill())
                 }
               case .diagnostics: diagnostics
-              case .calibration: CalibrationView(m: m)
               case .history: DeskHistory(summary: m.state.summary(on: day), day: $day)
               case .settings: DeskPreferences(m: m)
               case .setup: EmptyView()

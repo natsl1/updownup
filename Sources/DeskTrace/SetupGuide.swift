@@ -68,6 +68,10 @@ struct WelcomePage: View {
 /// Step by step: current height → hold still → move → save, twice. Ends with a happy meerkat.
 struct CalibrationGuide: View {
   @ObservedObject var m: Tracker
+  /// Both trips were saved earlier in this setup.
+  var finished = false
+  /// Called when a new profile has been saved.
+  var onFinished: () -> Void = {}
   enum Stage { case position, still, move, failed, done }
   @State private var stage = Stage.position
   @State private var recordingSince: Double?
@@ -102,8 +106,10 @@ struct CalibrationGuide: View {
     }
     .animation(reduced ? nil : .easeInOut(duration: 0.25), value: stage)
     .onAppear {
-      if m.detector.profile != nil && !m.calibrating { stage = .done }
-      else if m.calibrating { stage = .still }
+      // A saved profile from before doesn't count: setup always records the desk again.
+      if m.calibrating { stage = .still }
+      else if finished && m.detector.profile != nil { stage = .done }
+      else { stage = .position }
     }
     .sheet(isPresented: $reporting) { CalibrationReportSheet(m: m, worked: stage == .done) }
   }
@@ -343,6 +349,7 @@ struct CalibrationGuide: View {
     recordingSince = nil
     if m.detector.profile != nil && !m.calibrating {
       stage = .done
+      onFinished()
     } else if m.calibrationClips.count > before {
       if let measure = m.calibrationAttempts.last?.measure {
         lastSaved = String(format: "%@ recorded · %.0f cm at %.0f mm/s", measure.speed > 0 ? "Rise" : "Descent",

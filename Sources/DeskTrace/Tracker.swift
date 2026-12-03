@@ -8,7 +8,6 @@ enum Panel: String {
   case today = "Today"
   case setup = "Set up updownup"
   case diagnostics = "Diagnostics"
-  case calibration = "Calibration"
   case history = "History"
   case settings = "Settings"
 }
@@ -663,7 +662,7 @@ final class Tracker: ObservableObject {
       }
     }
     let now = ProcessInfo.processInfo.systemUptime
-    if displaySignals && [.diagnostics, .calibration].contains(panel) && now - lastPaint >= 0.14 {
+    if displaySignals && panel == .diagnostics && now - lastPaint >= 0.14 {
       lastPaint = now
       objectWillChange.send()
     }
@@ -718,7 +717,7 @@ final class Tracker: ObservableObject {
     onTick?()
   }
   func completeSetup(position: Position?, sit: Int, stand: Int, pauseIdle: Bool,
-                     devices: [DeskAccessory], openCalibration: Bool) {
+                     devices: [DeskAccessory]) {
     guard source == .hardware else { return }
     var prefs = settings
     prefs.sitMinutes = sit
@@ -731,7 +730,7 @@ final class Tracker: ObservableObject {
     applyDeskConnection(wasAway: wasAway)
     if let position { correct(position) }
     needsSetup = false
-    panel = openCalibration && liveProfile == nil ? .calibration : .today
+    panel = .today
   }
   private func updateFlight(from previous: Position, detected: Bool, time: Double = ProcessInfo.processInfo.systemUptime) {
     guard state.stable != previous else { return }
