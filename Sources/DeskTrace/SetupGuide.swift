@@ -105,7 +105,7 @@ struct CalibrationGuide: View {
       if m.detector.profile != nil && !m.calibrating { stage = .done }
       else if m.calibrating { stage = .still }
     }
-    .sheet(isPresented: $reporting) { CalibrationReportSheet(m: m) }
+    .sheet(isPresented: $reporting) { CalibrationReportSheet(m: m, worked: stage == .done) }
   }
 
   // MARK: Steps
@@ -297,7 +297,13 @@ struct CalibrationGuide: View {
           measure("arrow.down", "Descent", down)
         }
       }
-      Text("Continue to choose how often to switch.").font(.callout).foregroundStyle(Studio.muted)
+      HStack(alignment: .firstTextBaseline) {
+        Text("Continue to choose how often to switch.").font(.callout).foregroundStyle(Studio.muted)
+        Spacer()
+        // Data from desks that work helps tune detection, so it can be shared after a success too.
+        Button { reporting = true } label: { Label("Share calibration data…", systemImage: "square.and.arrow.up") }
+          .buttonStyle(DeskPill(kind: .quiet))
+      }
     }
   }
 
@@ -414,9 +420,11 @@ private struct Confetti: View {
 
 /// Collects a short description, writes a ZIP with the calibration recordings and opens a
 /// prefilled GitHub issue. GitHub doesn’t accept attachments through a link, so the ZIP is
-/// shown in Finder to drag into the issue.
+/// shown in Finder to drag into the issue. Used both to report a problem and to share the data
+/// of a calibration that worked, which helps tune detection for more desks.
 struct CalibrationReportSheet: View {
   @ObservedObject var m: Tracker
+  @State private var worked: Bool
   @Environment(\.dismiss) private var dismiss
   @State private var desk = ""
   @State private var motor = "Not sure"
@@ -427,11 +435,25 @@ struct CalibrationReportSheet: View {
   private static let motors = ["Single motor", "Dual motor", "Not sure"]
   private static let placements = ["Directly on the desktop", "On a laptop stand", "On a mat or pad", "Lid closed, external display"]
 
+  init(m: Tracker, worked: Bool = false) {
+    self.m = m
+    _worked = State(initialValue: worked)
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text("Report a calibration problem").font(.title2.bold())
-      Text("A few details help a lot. The report includes your Mac model, macOS and app version, the result of each trip and the raw motion recordings of this calibration. Nothing is sent until you submit the GitHub issue yourself.")
+      Text(worked ? "Share your calibration data" : "Report a calibration problem").font(.title2.bold())
+      Text((worked
+            ? "Recordings from desks that work help updownup recognize more desks. "
+            : "A few details help a lot. ")
+           + "The report includes your Mac model, macOS and app version, the result of each trip and the raw motion recordings of this calibration. Nothing is sent until you submit the GitHub issue yourself.")
         .font(.callout).foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
+      field("How did calibration go?") {
+        Picker("How did calibration go?", selection: $worked) {
+          Text("It worked").tag(true)
+          Text("Something went wrong").tag(false)
+        }.labelsHidden().pickerStyle(.segmented)
+      }
       field("Desk brand and model") { TextField("e.g. Flexispot E7", text: $desk).textFieldStyle(.roundedBorder) }
       field("Motors") {
         Picker("Motors", selection: $motor) { ForEach(Self.motors, id: \.self) { Text($0) } }
@@ -441,7 +463,7 @@ struct CalibrationReportSheet: View {
         Picker("Where the Mac sits", selection: $placement) { ForEach(Self.placements, id: \.self) { Text($0) } }
           .labelsHidden()
       }
-      field("What happened (optional)") {
+      field(worked ? "Anything else to note (optional)" : "What happened (optional)") {
         TextEditor(text: $notes).font(.body).frame(height: 70).scrollContentBackground(.hidden)
           .padding(6).background(.white, in: RoundedRectangle(cornerRadius: 8))
       }
@@ -449,7 +471,7 @@ struct CalibrationReportSheet: View {
       HStack {
         Button("Close") { dismiss() }.buttonStyle(DeskPill(kind: .quiet))
         Spacer()
-        Button(working ? "Preparing…" : "Create report and open GitHub") { create() }
+        Button(working ? "Preparing…" : worked ? "Create file and open GitHub" : "Create report and open GitHub") { create() }
           .buttonStyle(DeskPill(kind: .primary)).disabled(working)
       }
     }.padding(24).frame(width: 480).foregroundStyle(Studio.ink)
@@ -465,7 +487,7 @@ struct CalibrationReportSheet: View {
 
   private func create() {
     working = true
-    let details = CalibrationReportDetails(desk: desk, motor: motor, placement: placement, notes: notes)
+    let details = CalibrationReportDetails(desk: desk, motor: motor, placement: placement, notes: notes, worked: worked)
     let report = m.calibrationReport(details)
     Task { @MainActor in
       do {
@@ -481,9 +503,12 @@ struct CalibrationReportSheet: View {
 
 struct CalibrationReportDetails {
   let desk, motor, placement, notes: String
+  /// Shared from a calibration that worked, rather than reported as a problem.
+  var worked = false
 }
 
 struct CalibrationReport {
+  var worked = false
   let summary: String
   let issueBody: String
   let recordings: [URL]
@@ -525,7 +550,7 @@ struct CalibrationReport {
     var components = URLComponents(string: "https://github.com/natsl1/updownup/issues/new")!
     let body = issueBody + "\n\n**Attachment:** please drag `\(zipName)` from Finder into this issue before submitting."
     components.queryItems = [
-      URLQueryItem(name: "title", value: "Calibration problem"),
+      URLQueryItem(name: "title", value: worked ? "Calibration data" : "Calibration problem"),
       URLQueryItem(name: "labels", value: "calibration"),
       URLQueryItem(name: "body", value: String(body.prefix(6000))),
     ]
@@ -587,9 +612,11 @@ extension Tracker {
     ]
     let headline = base.split(separator: "\n").prefix(2).joined(separator: "\n")
     var body = ["### Setup", headline, about.joined(separator: "\n"), "### Trips", attempts.isEmpty ? "No trips saved." : attempts.joined(separator: "\n")]
-    if !notes.isEmpty { body += ["### What happened", notes] }
-    let summary = base + "\n" + about.joined(separator: "\n") + "\n\nCalibration trips\n" + attempts.joined(separator: "\n")
+    if !notes.isEmpty { body += [details.worked ? "### Notes" : "### What happened", notes] }
+    let summary = base + "\n" + about.joined(separator: "\n") + "\nResult: " + (details.worked ? "calibration worked" : "calibration problem")
+      + "\n\nCalibration trips\n" + attempts.joined(separator: "\n")
       + (notes.isEmpty ? "" : "\n\nNotes\n" + notes) + "\n"
-    return CalibrationReport(summary: summary, issueBody: body.joined(separator: "\n\n"), recordings: files)
+    body.insert(details.worked ? "Calibration worked. Sharing the data." : "Calibration didn’t work.", at: 0)
+    return CalibrationReport(worked: details.worked, summary: summary, issueBody: body.joined(separator: "\n\n"), recordings: files)
   }
 }

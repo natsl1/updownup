@@ -87,7 +87,7 @@ struct DeskPreferences: View {
           Button("Setup assistant") { m.panel = .setup }.disabled(m.source != .hardware)
           Button("Diagnostics") { m.panel = .diagnostics }
           Button("Report a bug…") { reportingBug = true }
-          Button("Report a calibration problem…") { reportingCalibration = true }
+          Button("Send calibration data…") { reportingCalibration = true }
         }.buttonStyle(DeskPill())
       }.frame(maxWidth: .infinity, alignment: .leading)
         .padding(16).deskPaper()
@@ -112,6 +112,6 @@ struct DeskPreferences: View {
       Button { NSApp.terminate(nil) } label: { Label("Quit updownup", systemImage: "power") }
         .buttonStyle(DeskPill(kind: .quiet))
     }.sheet(isPresented: $reportingBug) { BugReportView(tracker: m, motion: m.bugMotion) }
-      .sheet(isPresented: $reportingCalibration) { CalibrationReportSheet(m: m) }
+      .sheet(isPresented: $reportingCalibration) { CalibrationReportSheet(m: m, worked: m.detector.profile != nil) }
   }
 }
