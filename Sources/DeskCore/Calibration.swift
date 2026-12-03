@@ -187,26 +187,34 @@ package enum CalibrationEngine {
     if events.contains(where: { $0.reason == "Laptop rotation" }) {
       throw Failure("The Mac turned or tilted. Leave it in place on the desk and record this trip again.")
     }
-    let trips = events.filter { $0.features.travel != nil }
-    guard trips.count == 1, let trip = trips.first, let measure = trip.features.travel else {
+    return try chooseTrip(events.map(\.features).filter { $0.travel != nil }, rising: rising)
+  }
+  /// Picks the calibration trip from the trips found in one recording.
+  /// A desk moved by hand may pause and move on, or get a small adjustment back. Segments in the
+  /// requested direction all share the desk's speed, so the longest one is used. A movement the
+  /// other way counts as an adjustment only while it is under half that length.
+  package static func chooseTrip(_ trips: [Signature], rising: Bool) throws -> Signature {
+    func length(_ s: Signature) -> Double { abs(s.travel?.distance ?? 0) }
+    let wanted = trips.filter { (($0.travel?.speed ?? 0) > 0) == rising }
+    let other = trips.filter { (($0.travel?.speed ?? 0) > 0) != rising }
+    guard let trip = wanted.max(by: { length($0) < length($1) }) else {
       throw Failure(
-        trips.isEmpty
+        other.isEmpty
           ? "Couldn’t find a complete rise or descent. Keep the desk still for a second before it moves and two seconds after it stops. If the desk moved, place the Mac directly on the desktop rather than on a stand or mat."
-          : "More than one movement was recorded. Record a single trip."
+          : rising ? "That trip went down. Raise the desk for this trip." : "That trip went up. Lower the desk for this trip."
       )
     }
-    guard (measure.speed > 0) == rising else {
-      throw Failure(rising ? "That trip went down. Start at sitting height and raise the desk." : "That trip went up. Start at standing height and lower the desk.")
+    guard other.allSatisfy({ length($0) < 0.5 * length(trip) }) else {
+      throw Failure("The desk moved both up and down during this trip. Move it in one direction only.")
     }
-    return trip.features
+    return trip
   }
   /// One rise and one descent are enough. Extra trips must agree with each other.
   package static func travelProfile(up: [Signature], down: [Signature]) throws -> Profile? {
     for (group, name) in [(up, "rises"), (down, "descents")] where group.count > 1 {
       let speeds = group.compactMap { $0.travel.map { abs($0.speed) } }
-      let distances = group.compactMap { $0.travel.map { abs($0.distance) } }
-      guard let s = speeds.min(), let S = speeds.max(), let d = distances.min(), let D = distances.max(),
-        S / s <= 1.5, D / d <= 1.6
+      // Distance may differ: a desk moved by hand can stop anywhere. Speed must agree.
+      guard let s = speeds.min(), let S = speeds.max(), S / s <= 1.5
       else { throw Failure("The \(name) didn’t agree. Record this trip again from the same height.") }
     }
     guard !up.isEmpty, !down.isEmpty else { return nil }

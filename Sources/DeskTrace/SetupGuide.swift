@@ -85,7 +85,7 @@ struct CalibrationGuide: View {
   private var standingNow: Bool { m.state.stable == .standing }
   /// Direction of the trip about to be recorded.
   private var rising: Bool { m.calibrating ? m.calDirection == .up : !m.calibrationStartsStanding }
-  private var tripNumber: Int { m.calibrating ? m.calibrationClips.count + 1 : 1 }
+  private var tripNumber: Int { min(2, (m.calibratedRise ? 1 : 0) + (m.calibratedDescent ? 1 : 0) + 1) }
   private var travel: TravelDetector? { m.detector.travel }
   private var moving: Bool { travel?.travelHint != nil || travel?.liveSpeed != nil }
 
@@ -112,13 +112,15 @@ struct CalibrationGuide: View {
 
   private var progress: some View {
     HStack(spacing: 10) {
-      ForEach(1...2, id: \.self) { i in
-        let done = i < tripNumber
+      // Each direction is checked off when recorded. The current one follows the desk's height.
+      ForEach(m.calibrationStartsUpForDisplay ? [true, false] : [false, true], id: \.self) { up in
+        let done = up ? m.calibratedRise : m.calibratedDescent
+        let current = !done && up == rising
         HStack(spacing: 6) {
-          Image(systemName: done ? "checkmark.circle.fill" : i == tripNumber ? "circle.inset.filled" : "circle")
-            .foregroundStyle(done ? Studio.teal : i == tripNumber ? Studio.violet : Studio.muted.opacity(0.5))
-          Text(i == 1 ? (m.calibrationStartsUpForDisplay ? "Rise" : "Descent") : (m.calibrationStartsUpForDisplay ? "Descent" : "Rise"))
-            .font(.subheadline.weight(i == tripNumber ? .semibold : .regular))
+          Image(systemName: done ? "checkmark.circle.fill" : current ? "circle.inset.filled" : "circle")
+            .foregroundStyle(done ? Studio.teal : current ? Studio.violet : Studio.muted.opacity(0.5))
+          Text(up ? "Rise" : "Descent")
+            .font(.subheadline.weight(current ? .semibold : .regular))
         }
       }
       Spacer()
@@ -198,7 +200,12 @@ struct CalibrationGuide: View {
       let elapsed = now - (recordingSince ?? now)
       let holding = elapsed < Self.holdBefore
       let afterStop = stoppedAt.map { now - $0 } ?? 0
-      let canSave = stoppedAt != nil && afterStop >= Self.holdAfter && !moving
+      let settled = stoppedAt != nil && afterStop >= Self.holdAfter && !moving
+      // Saving is offered once the live reading has confirmed a complete trip in this direction.
+      let measured = m.calLiveTrip
+      let canSave = settled && measured != nil
+      // The movement stopped but the live reading never confirmed it as a trip.
+      let unconfirmed = settled && measured == nil
       let stuck = !sawMovement && elapsed > Self.holdBefore + 8
       VStack(alignment: .leading, spacing: 14) {
         scene(dancing: holding ? nil : travel?.travelHint.map { $0 == .up })
@@ -211,24 +218,27 @@ struct CalibrationGuide: View {
           }
         Text(holding ? "Hold still…"
              : canSave ? "Done. Save this trip"
+             : unconfirmed ? "That movement wasn’t confirmed"
              : stoppedAt != nil ? "Desk stopped. Wait a moment…"
              : sawMovement ? (rising ? "Rising… keep going to standing height" : "Lowering… keep going to sitting height")
              : rising ? "Now raise the desk to standing height" : "Now lower the desk to sitting height")
           .font(.system(size: 24, weight: .bold, design: .rounded))
           .contentTransition(.opacity)
         Text(holding ? "Recording has started. Don’t move the desk until the countdown ends."
-             : canSave ? "The desk has been still for \(Int(Self.holdAfter)) seconds."
+             : canSave ? measured.map { String(format: "%@ measured · %.0f cm at %.0f mm/s.", $0.speed > 0 ? "Rise" : "Descent", abs($0.distance) * 100, abs($0.speed) * 1000) } ?? ""
+             : unconfirmed ? (m.calLiveRejection.map { "\($0). " } ?? "The movement faded out without a clear stop. ")
+               + "Check the whole recording. If it doesn’t register, you can report it from the next screen."
              : stoppedAt != nil ? String(format: "Saving unlocks in %.0f s.", max(0, Self.holdAfter - afterStop).rounded(.up))
              : sawMovement ? "When the desk stops, leave it still for \(Int(Self.holdAfter)) seconds."
              : stuck ? "No movement yet. If the desk already moved and stopped, you can save anyway."
              : "Use your desk’s button or preset. The meerkat follows as soon as it feels the movement.")
-          .foregroundStyle(stuck ? Studio.apricot : Studio.muted)
+          .foregroundStyle(stuck || unconfirmed ? Studio.apricot : Studio.muted)
         // The tick makes the card re-read the live detector on every timeline update.
         SensorReadingCard(m: m, tick: now)
         HStack {
-          Button { save() } label: { Label("Save this trip", systemImage: "checkmark") }
-            .buttonStyle(DeskPill(kind: canSave ? .primary : .secondary))
-            .disabled(holding || !(canSave || stuck))
+          Button { save() } label: { Label(unconfirmed ? "Check this trip" : "Save this trip", systemImage: "checkmark") }
+            .buttonStyle(DeskPill(kind: canSave || unconfirmed ? .primary : .secondary))
+            .disabled(holding || !(canSave || unconfirmed || stuck))
           Spacer()
           cancelButton
         }
@@ -253,11 +263,19 @@ struct CalibrationGuide: View {
       // The raw reason, without the tracker's generic "Retry from … height" suffix.
       Text(m.calibrationAttempts.last?.error ?? "The movement couldn’t be measured.")
         .fixedSize(horizontal: false, vertical: true)
-      Text("Check that the Mac sits directly on the desktop and the lid stays still, then try again from \(rising ? "sitting" : "standing") height.")
-        .font(.callout).foregroundStyle(Studio.muted)
+      Text("Keep the Mac directly on the desktop and the lid still. Where is the desk now? The next trip starts from there, so there’s no need to move it back.")
+        .font(.callout).foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 6) {
+        DeskChoice(title: "Sitting", icon: "chair.fill", tint: Studio.violet, selected: false) {
+          m.correct(.sitting)
+          stage = .still
+        }
+        DeskChoice(title: "Standing", icon: "figure.stand", tint: Studio.teal, selected: false) {
+          m.correct(.standing)
+          stage = .still
+        }
+      }.disabled(!m.online)
       HStack {
-        Button { stage = .still } label: { Label("Try again", systemImage: "arrow.counterclockwise") }
-          .buttonStyle(DeskPill(kind: .primary))
         Button { reporting = true } label: { Label("Report this problem…", systemImage: "ladybug") }
           .buttonStyle(DeskPill())
         Spacer()

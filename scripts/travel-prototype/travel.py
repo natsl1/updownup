@@ -244,7 +244,7 @@ class TrapezoidDetector:
             return  # Wait until the end of travel stays put as more rest arrives.
         if ok and self.profile:
             p = self.profile
-            ok = p['speed'][0] * 0.65 <= abs(V) <= p['speed'][1] * 1.35 and 0.08 <= abs(dist) <= p['dist'][1] * 1.35
+            ok = p['speed'][0] * 0.65 <= abs(V) <= p['speed'][1] * 1.35 and 0.08 <= abs(dist) <= 1.0
         info = dict(start=round(s, 1), dur=round(e - s, 1), speed=round(V * 1000, 1), dist=round(dist * 100, 1),
                     ramps=(tr['r1'], tr['r2']), bias_mg=round(tr['b'] / G * 1000, 2), rms=round(rms * 1000, 1))
         self._end(t, ('up' if V > 0 else 'down') if ok else 'uncertain', 'trip', info)

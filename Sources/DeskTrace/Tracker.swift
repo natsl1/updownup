@@ -160,6 +160,8 @@ final class Tracker: ObservableObject {
   /// The last trip rejected for an unfamiliar speed or distance. If the user then sets the
   /// position it pointed to, the trip becomes a confirmed example in the profile.
   private var rejectedTrip: (signature: Signature, rising: Bool, at: Double)?
+  /// Events the live detector reported while a calibration trip was recording.
+  private var calLiveEvents: [Detection] = []
   static let correctionWindow = 120.0
   private var sensor: SensorProvider?, generation = 0, tickTimer: Timer?
   private var lastDate = Date(), lastTick = ProcessInfo.processInfo.systemUptime,
@@ -609,6 +611,7 @@ final class Tracker: ObservableObject {
       }
       let previousDisplay = displayedPosition
       if let e = detector.consume(f) {
+        if calibrating && calCapture != nil { calLiveEvents.append(e) }
         logEvent("\(e.type.rawValue) · \(e.reason) · confidence \(e.confidence)", at: sampleUptime)
         events.insert(e, at: 0)
         if events.count > 25 { events.removeLast() }
@@ -868,12 +871,21 @@ final class Tracker: ObservableObject {
     calRun = UUID().uuidString
     objectWillChange.send()
   }
+  /// Direction tracking records from wherever the desk is: a failed trip may have moved it.
+  /// The profile is complete once both directions have a trip.
   var calDirection: DeskCore.Label {
-    calibrationClips.count.isMultiple(of: 2) == calibrationStartsUp ? .up : .down
+    guard calibrationMode == .direction else {
+      return calibrationClips.count.isMultiple(of: 2) == calibrationStartsUp ? .up : .down
+    }
+    return state.stable == .standing ? .down : .up
   }
+  /// Directions already recorded in this calibration.
+  var calibratedRise: Bool { calibrationClips.contains { ($0.travel?.speed ?? 0) > 0 } }
+  var calibratedDescent: Bool { calibrationClips.contains { ($0.travel?.speed ?? 0) < 0 } }
   func beginTrip() {
     guard calibrating, calCapture == nil, online else { return }
     calCapture = []
+    calLiveEvents = []
     // Keep the last failure visible while the trip is retried. A saved trip clears it.
     objectWillChange.send()
   }
@@ -890,7 +902,7 @@ final class Tracker: ObservableObject {
       try CSV.save(clip, to: dir.appendingPathComponent(file))
       guard clip.allSatisfy({ $0.origin == .hardware }) else { throw Failure("Live desk samples are required.") }
       let sig = calibrationMode == .direction
-        ? try CalibrationEngine.travelSignature(clip, rising: label == .up)
+        ? try liveBackedTravelSignature(clip, rising: label == .up)
         : try CalibrationEngine.signature(clip)
       calibrationAttempts.append(CalibrationAttempt(direction: label, measure: sig.travel, error: nil, file: file, at: Date()))
       let proposed = calibrationClips + [sig]
@@ -917,12 +929,59 @@ final class Tracker: ObservableObject {
         calNote = calibrationMode == .direction ? "Direction tracking is ready." : "Desk presets are calibrated."
       }
       calibrationClips = proposed
-      if candidate == nil { calNote = "" }
+      if candidate == nil {
+        calNote = ""
+        // The saved trip left the desk at the other height. The next trip starts there.
+        if calibrationMode == .direction { correct(label == .up ? .standing : .sitting) }
+      }
     } catch {
       calibrationAttempts.append(CalibrationAttempt(direction: label, measure: nil, error: error.localizedDescription, file: file, at: Date()))
-      calNote = error.localizedDescription + " Retry from " + (label == .up ? "sitting" : "standing") + " height."
+      calNote = error.localizedDescription + (calibrationMode == .direction
+        ? " Set where the desk is now, then record the next trip from there."
+        : " Retry from " + (label == .up ? "sitting" : "standing") + " height.")
     }
     objectWillChange.send()
+  }
+  /// Measures the trip from the recording. When that fails but the live reading already saw
+  /// exactly one complete trip in the right direction, and nothing else, that trip is used, so
+  /// the guide never says a movement registered and then rejects it.
+  private func liveBackedTravelSignature(_ clip: [Sample], rising: Bool) throws -> Signature {
+    let live = liveCalibrationTrip(rising: rising)
+    calLiveEvents = []
+    do {
+      return try CalibrationEngine.travelSignature(clip, rising: rising)
+    } catch {
+      guard let live else { throw error }
+      logEvent("Calibration used the live trip: \(error.localizedDescription)")
+      return live
+    }
+  }
+  /// The trip the live reading confirmed during the recording, by the same rule as the recording.
+  /// Any lid or rotation event during the recording leaves nothing confirmed.
+  private func liveCalibrationTrip(rising: Bool) -> Signature? {
+    guard calLiveEvents.allSatisfy({ $0.type != .unrelated }) else { return nil }
+    let trips = calLiveEvents.filter { $0.features.travel != nil && ($0.type == .ascending || $0.type == .descending) }
+    return try? CalibrationEngine.chooseTrip(trips.map(\.features), rising: rising)
+  }
+  /// What the live reading has confirmed for the trip being recorded.
+  var calLiveTrip: TravelMeasure? {
+    guard calibrating, calCapture != nil else { return nil }
+    return liveCalibrationTrip(rising: calDirection == .up)?.travel
+  }
+  /// Why the live reading set a movement aside during this recording, if it did.
+  var calLiveRejection: String? {
+    guard calibrating, calCapture != nil else { return nil }
+    if let e = calLiveEvents.last(where: { $0.type == .unrelated }) { return e.reason }
+    if calLiveEvents.contains(where: { $0.type == .uncertain }) { return "Travel without a clear stop" }
+    if !calLiveEvents.isEmpty && calLiveTrip == nil { return "The desk moved the other way" }
+    return nil
+  }
+  /// Throw away the trip being recorded and start it again.
+  func restartTrip() {
+    guard calibrating else { return }
+    calCapture = nil
+    calLiveEvents = []
+    beginTrip()
   }
   func cancelCalibration() {
     if calibrating {

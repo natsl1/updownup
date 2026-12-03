@@ -287,6 +287,22 @@ package struct TravelDetector {
     return nil
   }
 
+  /// A fresh velocity change well after the trigger of a candidate that never launched, once the
+  /// velocity had returned to its level before the trigger. A hand resting on the desk can open a
+  /// candidate seconds before the desk moves, and fits only look for a launch near the trigger.
+  /// A slow real launch never returns to the starting level, so it is not re-opened.
+  private func relaunch(_ c: Candidate, at t: Double) -> Double? {
+    guard c.hint == nil, let base = history.first else { return nil }
+    for i in Self.windows.indices {
+      let w = Self.windows[i]
+      guard let p = point(before: t - w), t - p.time >= w * 0.9, p.time >= c.triggered + 0.5,
+        abs(p.velocity - base.velocity) < 0.5 * threshold(i), abs(integral - p.velocity) >= threshold(i)
+      else { continue }
+      return max(c.triggered + 0.5, t - w - 1)
+    }
+    return nil
+  }
+
   /// Velocity relative to the gravity frozen just before the launch, averaged into 50 ms bins.
   private func series() -> (times: [Double], velocity: [Double]) {
     guard let c = candidate, let first = history.first else { return ([], []) }
@@ -326,6 +342,13 @@ package struct TravelDetector {
     if t - c.opened > 70 {
       restart(at: t, settle: 1.5)
       return (.incomplete, c.opened, t)
+    }
+    if let opened = relaunch(c, at: t) {
+      // The trigger was a touch that left the desk still. A launch starts now: re-open here and
+      // keep the gravity from before the touch.
+      candidate = Candidate(opened: opened, triggered: t, gravity: c.gravity, lid: c.lid, nextFit: t + 1)
+      history.removeFirst(history.prefix { $0.time < opened }.count)
+      return nil
     }
     guard t >= c.nextFit else { return nil }
     c.nextFit = t + 0.25
@@ -411,13 +434,16 @@ package struct TravelDetector {
     return finish(fit: fit, null: fit.nullSSE, offset: offset, starts: starts, at: t, final: true)
   }
 
+  /// No standing desk travels farther than this in one trip.
+  static let maximumDistance = 1.0
+
   /// Whether a measured trip fits the calibrated range for its direction.
-  /// Speed identifies the desk (±35%). A desk can stop anywhere along its travel, so distance
-  /// only needs the 8 cm minimum and may exceed the longest calibrated trip by 35%.
+  /// Speed identifies the desk (±35%). A desk can stop anywhere along its travel, and calibration
+  /// may have recorded only part of it, so distance only needs to be physically plausible.
   package func matches(_ m: TravelMeasure) -> Bool {
     guard let range = m.speed > 0 ? up : down else { return true }
     let speed = abs(m.speed), distance = abs(m.distance)
     return speed >= range.speed.lowerBound * 0.65 && speed <= range.speed.upperBound * 1.35
-      && distance >= Self.minimumDistance && distance <= range.distance.upperBound * 1.35
+      && distance >= Self.minimumDistance && distance <= Self.maximumDistance
   }
 }

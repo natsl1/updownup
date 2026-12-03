@@ -189,6 +189,13 @@ struct CalibrationView: View {
         Label("Recording  " + clockText(elapsed), systemImage: "record.circle").font(.subheadline.monospacedDigit()).foregroundStyle(Studio.apricot)
       }
     } else {
+      if m.calibrationMode == .direction {
+        // The next trip starts from the desk's current height. Correct it after a failed trip.
+        HStack(spacing: 6) {
+          DeskChoice(title: "Desk is sitting", icon: "chair.fill", tint: Studio.violet, selected: m.state.stable == .sitting) { m.correct(.sitting) }
+          DeskChoice(title: "Desk is standing", icon: "figure.stand", tint: Studio.teal, selected: m.state.stable == .standing) { m.correct(.standing) }
+        }
+      }
       Text("Start recording with the desk still. The next prompt will tell you when to move.")
       action("Start recording", icon: "record.circle") { m.beginTrip() }
     }
