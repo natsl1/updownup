@@ -8,7 +8,7 @@ A menu bar meerkat for your standing desk. It tracks how long you sit or stand, 
 
 ## Install
 
-[Download updownup for Mac](https://github.com/natsl1/updownup/releases/download/v1.2.5/updownup-1.2.5.dmg) · Apple Silicon, macOS 14 or later.
+[Download updownup for Mac](https://github.com/natsl1/updownup/releases/download/v1.2.6/updownup-1.2.6.dmg) · Apple Silicon, macOS 14 or later.
 
 Open the DMG, drag **updownup** to **Applications**, then open the installed app. Later updates can install themselves from Settings → Updates, where you also choose how often updownup checks GitHub.
 

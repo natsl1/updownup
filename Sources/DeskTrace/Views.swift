@@ -150,9 +150,6 @@ struct Console: View {
               switch m.panel {
               case .today:
                 SessionCard(m: m)
-                if m.updater.release != nil {
-                  UpdateStatus(m: m, updater: m.updater, compact: true).padding(14).deskPaper()
-                }
                 if !m.notice.isEmpty { Text(m.notice).font(.callout) }
                 PositionPicker(m: m)
                 Text("Daily totals").font(.headline)

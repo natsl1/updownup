@@ -27,6 +27,9 @@ final class AppUpdater: ObservableObject {
   let currentVersion: String?
   private let bundle: URL
   private let identifier: String?
+  /// Called with the version about to be installed right before quitting, and with nil if the
+  /// relaunch couldn't start after all.
+  var willRelaunch: (String?) -> Void = { _ in }
 
   init(bundle: Bundle = .main) {
     currentVersion = bundle.infoDictionary?["CFBundleShortVersionString"] as? String
@@ -36,9 +39,9 @@ final class AppUpdater: ObservableObject {
 
   var busy: Bool { phase == .checking || phase == .downloading || phase == .installing }
 
-  /// `checked` runs after GitHub answered, so a failed check is retried later.
+  /// `checked` runs with the latest release's version after GitHub answered, so a failed check is retried later.
   /// Automatic checks stay quiet about failures and about a version the user skipped.
-  func check(userInitiated: Bool, skipping skipped: String?, checked: @escaping () -> Void) {
+  func check(userInitiated: Bool, skipping skipped: String?, checked: @escaping (String) -> Void) {
     guard let current = currentVersion, !busy else { return }
     let previous = phase
     phase = .checking
@@ -46,7 +49,7 @@ final class AppUpdater: ObservableObject {
       do {
         let latest = try await Self.latestRelease()
         await MainActor.run {
-          checked()
+          checked(latest.version)
           if UpdateVersion.isNewer(latest.version, than: current) && latest.version != skipped {
             release = latest
             phase = .available
@@ -80,9 +83,11 @@ final class AppUpdater: ObservableObject {
         let staged = try await Self.stage(release, replacing: target, identifier: identifier)
         await MainActor.run {
           self.phase = .installing
+          self.willRelaunch(release.version)
           do {
             try Self.relaunch(replacing: target, with: staged)
           } catch {
+            self.willRelaunch(nil)
             try? FileManager.default.removeItem(at: staged)
             self.phase = .failed("The update couldn't start. " + error.localizedDescription)
           }

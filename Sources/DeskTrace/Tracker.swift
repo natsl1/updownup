@@ -1,4 +1,3 @@
-import Combine
 import AppKit
 import CoreGraphics
 import DeskCore
@@ -497,26 +496,60 @@ final class Tracker: ObservableObject {
   // MARK: Updates
 
   let updater = AppUpdater()
+  enum UpdateOutcome: Equatable {
+    case installed(String)
+    case failed(from: String, to: String)
+  }
+  /// Result of an update that quit and relaunched the app, shown at the top of Settings.
+  @Published var updateOutcome: UpdateOutcome?
+  /// Reads and clears the marker saved before an update quit the app. Returns true when there was one.
+  func finishPendingUpdate() -> Bool {
+    guard !isTest, let pending = settings.pendingUpdate, let current = updater.currentVersion else { return false }
+    var prefs = settings
+    prefs.pendingUpdate = nil
+    if current == pending.to {
+      prefs.availableVersion = nil
+      updateOutcome = .installed(current)
+      logEvent("Updated from \(pending.from) to \(current)")
+    } else {
+      updateOutcome = .failed(from: current, to: pending.to)
+      logEvent("Update to \(pending.to) didn't finish; still \(current)")
+    }
+    settings = prefs
+    return true
+  }
   private var updateTimer: Timer?
-  private var updaterChanges: AnyCancellable?
   /// Checks at launch if due, then hourly while open so weekly and longer intervals don't wait for a relaunch.
   func startUpdateChecks() {
     guard !isTest, updater.currentVersion != nil, updateTimer == nil else { return }
-    // Today and the status menu read the updater through the tracker.
-    updaterChanges = updater.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+    updater.willRelaunch = { [weak self] version in
+      guard let self, let from = updater.currentVersion else { return }
+      settings.pendingUpdate = version.map { PendingUpdate(from: from, to: $0, started: Date()) }
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.checkForUpdatesIfDue(atLaunch: true) }
     let t = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in self?.checkForUpdatesIfDue(atLaunch: false) }
     t.tolerance = 300
     RunLoop.main.add(t, forMode: .common)
     updateTimer = t
   }
+  /// A release found by an earlier check is looked up again at launch, whatever the interval, so its
+  /// banner comes back after a relaunch. Checks are otherwise as often as the chosen frequency.
   private func checkForUpdatesIfDue(atLaunch: Bool) {
-    guard settings.updateFrequency.isDue(now: Date(), lastCheck: settings.lastUpdateCheck, atLaunch: atLaunch) else { return }
+    let waiting = atLaunch && settings.updateFrequency != .never && settings.availableVersion.map {
+      $0 != settings.skippedVersion && UpdateVersion.isNewer($0, than: updater.currentVersion ?? $0)
+    } == true
+    guard waiting || settings.updateFrequency.isDue(now: Date(), lastCheck: settings.lastUpdateCheck, atLaunch: atLaunch)
+    else { return }
     checkForUpdates(userInitiated: false)
   }
   func checkForUpdates(userInitiated: Bool = true) {
-    updater.check(userInitiated: userInitiated, skipping: userInitiated ? nil : settings.skippedVersion) { [weak self] in
-      self?.settings.lastUpdateCheck = Date()
+    updater.check(userInitiated: userInitiated, skipping: userInitiated ? nil : settings.skippedVersion) { [weak self] latest in
+      guard let self else { return }
+      var prefs = settings
+      prefs.lastUpdateCheck = Date()
+      let newer = updater.currentVersion.map { UpdateVersion.isNewer(latest, than: $0) } ?? false
+      prefs.availableVersion = newer ? latest : nil
+      settings = prefs
     }
   }
   func skipUpdate() {

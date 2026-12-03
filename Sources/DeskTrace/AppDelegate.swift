@@ -67,11 +67,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     }
     model.onTick = { [weak self] in self?.refresh() }
     model.start(demo: args.contains("--demo"))
-    if !args.contains("--demo") && argument("--replay") == nil { model.startUpdateChecks() }
+    let checksUpdates = !args.contains("--demo") && argument("--replay") == nil
+    if checksUpdates { model.startUpdateChecks() }
     refresh()
     if let path = argument("--replay") { model.replay(URL(fileURLWithPath: path)) }
     if args.contains("--diagnostics") || args.contains("--replay") || capture != nil {
       show(.diagnostics)
+    } else if checksUpdates && model.finishPendingUpdate() {
+      // Relaunched by an update: open Settings so its result is in front of the user.
+      show(.settings)
     } else if model.needsSetup && !args.contains("--demo") && !args.contains("--benchmark") {
       show(.setup)
     }
@@ -273,9 +277,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
     add("Standing", #selector(setStanding))
     menu.addItem(.separator())
     add("", #selector(toggleTracking))
-    if let release = model.updater.release {
-      add("Update to \(release.version)…", #selector(openUpdates))
-    }
     add("Open app", #selector(openFromMenuBar))
     add("Quit updownup", #selector(quitApp))
     updateStatusMenu(menu)
@@ -305,7 +306,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
   }
   @objc private func toggleTracking() { model.toggleTracking() }
   @objc private func quitApp() { NSApp.terminate(nil) }
-  @objc private func openUpdates() { show(.settings) }
   @objc private func openFromMenuBar() {
     show(model.panel == .setup ? .setup : .today)
   }

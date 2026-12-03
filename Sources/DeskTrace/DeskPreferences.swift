@@ -22,6 +22,8 @@ struct DeskPreferences: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
+      if let outcome = m.updateOutcome { UpdateOutcomeBanner(m: m, outcome: outcome) }
+      UpdateBanner(m: m, updater: m.updater)
       VStack(alignment: .leading, spacing: 12) {
         Toggle(isOn: $m.settings.notifications) {
           Text("Break reminders").font(.headline)
@@ -151,59 +153,121 @@ struct UpdateSettings: View {
   }
 }
 
-/// Current update state with its actions. Also shown on Today when an update is waiting.
-struct UpdateStatus: View {
+/// Shown at the top of Settings after an update relaunched the app, until dismissed.
+struct UpdateOutcomeBanner: View {
   @ObservedObject var m: Tracker
-  @ObservedObject var updater: AppUpdater
-  var compact = false
+  let outcome: Tracker.UpdateOutcome
 
   var body: some View {
-    switch updater.phase {
-    case .available, .downloading, .installing:
-      if let release = updater.release {
-        VStack(alignment: .leading, spacing: 8) {
-          Label("updownup \(release.version) is available", systemImage: "sparkles").font(.callout.weight(.semibold))
+    HStack(alignment: .top, spacing: 14) {
+      Image(systemName: worked ? "checkmark.seal.fill" : "exclamationmark.triangle.fill").font(.title2)
+        .foregroundStyle(worked ? Studio.teal : Studio.apricot)
+        .frame(width: 46, height: 46).background(.white.opacity(0.75), in: Circle()).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(title).font(.headline).foregroundStyle(Studio.ink)
+          Text(detail).font(.callout).foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack(spacing: 8) {
+          Button("OK") { m.updateOutcome = nil }.buttonStyle(DeskPill(kind: .primary))
+          Button(worked ? "What's new" : "Open release page") { NSWorkspace.shared.open(page) }.buttonStyle(DeskPill())
+        }
+      }
+      Spacer(minLength: 0)
+    }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+      .background(worked ? Studio.mint : Studio.peach, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+      .accessibilityElement(children: .contain)
+  }
+
+  private var worked: Bool { if case .installed = outcome { return true } else { return false } }
+  private var target: String {
+    switch outcome {
+    case .installed(let version): return version
+    case .failed(_, let version): return version
+    }
+  }
+  private var page: URL {
+    URL(string: "https://github.com/\(AppUpdater.repository)/releases/tag/v\(target)")!
+  }
+  private var title: String { worked ? "Updated to updownup \(target)" : "The update to \(target) didn't finish" }
+  private var detail: String {
+    switch outcome {
+    case .installed: return "Your calibration, settings and history carried over."
+    case .failed(let current, _):
+      return "updownup \(current) is still installed and nothing was changed. Try again when the update appears below, or download it from the release page."
+    }
+  }
+}
+
+/// Shown at the top of Settings while a newer release is waiting, with its install controls.
+struct UpdateBanner: View {
+  @ObservedObject var m: Tracker
+  @ObservedObject var updater: AppUpdater
+
+  var body: some View {
+    if let release = updater.release {
+      HStack(alignment: .top, spacing: 14) {
+        Image(systemName: "sparkles").font(.title2).foregroundStyle(Studio.violet)
+          .frame(width: 46, height: 46).background(.white.opacity(0.75), in: Circle()).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 10) {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("updownup \(release.version) is available").font(.headline).foregroundStyle(Studio.ink)
+            Text(detail).font(.callout).foregroundStyle(Studio.muted).fixedSize(horizontal: false, vertical: true)
+          }
           HStack(spacing: 8) {
-            if updater.phase == .available {
+            switch updater.phase {
+            case .downloading, .installing:
+              ProgressView().controlSize(.small)
+            case .failed:
+              Button("Try again") { updater.install() }.buttonStyle(DeskPill(kind: .primary))
+              Button("Open release page") { NSWorkspace.shared.open(release.page) }.buttonStyle(DeskPill())
+            default:
               Button(release.dmg == nil ? "Download" : "Install and restart") { updater.install() }
                 .buttonStyle(DeskPill(kind: .primary))
               Button("What's new") { NSWorkspace.shared.open(release.page) }.buttonStyle(DeskPill())
-              if !compact { Button("Skip this version") { m.skipUpdate() }.buttonStyle(DeskPill(kind: .quiet)) }
-            } else {
-              ProgressView().controlSize(.small)
-              Text(updater.phase == .downloading ? "Downloading and checking the update…" : "Restarting…")
-                .font(.callout).foregroundStyle(Studio.muted)
+              Button("Skip this version") { m.skipUpdate() }.buttonStyle(DeskPill(kind: .quiet))
             }
-          }
-          if !compact && updater.phase == .available {
-            Text("Calibration, settings and history stay as they are.").font(.caption).foregroundStyle(Studio.muted)
-          }
+          }.disabled(updater.phase == .checking)
         }
-      }
+        Spacer(minLength: 0)
+      }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [Studio.lilac, Studio.mint], startPoint: .leading, endPoint: .trailing),
+                    in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+    }
+  }
+
+  private var detail: String {
+    switch updater.phase {
+    case .downloading: return "Downloading and checking the update…"
+    case .installing: return "Restarting…"
+    case .failed(let message): return message
+    default: return "You're on \(updater.currentVersion ?? "an older version"). Calibration, settings and history stay as they are."
+    }
+  }
+}
+
+/// The Updates card's status line. A waiting release is handled by the banner at the top.
+struct UpdateStatus: View {
+  @ObservedObject var m: Tracker
+  @ObservedObject var updater: AppUpdater
+
+  var body: some View {
+    switch updater.phase {
     case .checking:
       HStack(spacing: 8) {
         ProgressView().controlSize(.small)
         Text("Checking GitHub…").font(.callout).foregroundStyle(Studio.muted)
       }
-    case .failed(let message):
-      if !compact || updater.release != nil {
-        VStack(alignment: .leading, spacing: 8) {
-          Label(message, systemImage: "exclamationmark.triangle").font(.callout).fixedSize(horizontal: false, vertical: true)
-          if let release = updater.release {
-            HStack(spacing: 8) {
-              Button("Try again") { updater.install() }.buttonStyle(DeskPill())
-              Button("Open release page") { NSWorkspace.shared.open(release.page) }.buttonStyle(DeskPill())
-            }
-          }
-        }
-      }
-    case .upToDate, .idle:
-      if !compact { Text(idleText).font(.callout).foregroundStyle(Studio.muted) }
+    case .failed(let message) where updater.release == nil:
+      Label(message, systemImage: "exclamationmark.triangle").font(.callout).fixedSize(horizontal: false, vertical: true)
+    default:
+      Text(statusText).font(.callout).foregroundStyle(Studio.muted)
     }
   }
 
-  private var idleText: String {
+  private var statusText: String {
     guard updater.currentVersion != nil else { return "Updates are checked only in the installed app." }
+    if let release = updater.release { return "updownup \(release.version) is ready to install at the top of Settings." }
     let checked = m.settings.lastUpdateCheck.map {
       "Last checked " + $0.formatted(.relative(presentation: .named)) + "."
     } ?? "Not checked yet."

@@ -38,6 +38,18 @@ package enum UpdateFrequency: String, CaseIterable, Codable, Identifiable {
   }
 }
 
+/// Saved just before the app quits to install an update. The next launch compares it with its own
+/// version to tell whether the swap worked.
+package struct PendingUpdate: Codable, Equatable {
+  package var from: String, to: String
+  package var started: Date
+  package init(from: String, to: String, started: Date) {
+    self.from = from
+    self.to = to
+    self.started = started
+  }
+}
+
 package enum UpdateVersion {
   /// "v1.2.10" → [1, 2, 10]. Anything after a non-numeric part is ignored.
   package static func parts(_ version: String) -> [Int] {

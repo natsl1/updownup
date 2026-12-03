@@ -42,6 +42,9 @@ package struct Preferences: Codable {
   }
   package var lastUpdateCheck: Date?
   package var skippedVersion: String?
+  /// Newest release the last check found, so a relaunch can show it again without waiting a whole interval.
+  package var availableVersion: String?
+  package var pendingUpdate: PendingUpdate?
   package init() {}
 
   package func withinControlRanges() -> Self {
