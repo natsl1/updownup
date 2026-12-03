@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import CoreGraphics
 import DeskCore
@@ -493,6 +494,37 @@ final class Tracker: ObservableObject {
       })
     objectWillChange.send()
   }
+  // MARK: Updates
+
+  let updater = AppUpdater()
+  private var updateTimer: Timer?
+  private var updaterChanges: AnyCancellable?
+  /// Checks at launch if due, then hourly while open so weekly and longer intervals don't wait for a relaunch.
+  func startUpdateChecks() {
+    guard !isTest, updater.currentVersion != nil, updateTimer == nil else { return }
+    // Today and the status menu read the updater through the tracker.
+    updaterChanges = updater.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.checkForUpdatesIfDue(atLaunch: true) }
+    let t = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in self?.checkForUpdatesIfDue(atLaunch: false) }
+    t.tolerance = 300
+    RunLoop.main.add(t, forMode: .common)
+    updateTimer = t
+  }
+  private func checkForUpdatesIfDue(atLaunch: Bool) {
+    guard settings.updateFrequency.isDue(now: Date(), lastCheck: settings.lastUpdateCheck, atLaunch: atLaunch) else { return }
+    checkForUpdates(userInitiated: false)
+  }
+  func checkForUpdates(userInitiated: Bool = true) {
+    updater.check(userInitiated: userInitiated, skipping: userInitiated ? nil : settings.skippedVersion) { [weak self] in
+      self?.settings.lastUpdateCheck = Date()
+    }
+  }
+  func skipUpdate() {
+    guard let version = updater.release?.version else { return }
+    settings.skippedVersion = version
+    updater.dismiss()
+  }
+
   func toggleTracking() {
     let pause = !trackingPaused
     logEvent(pause ? "Tracking paused" : "Tracking resumed")
@@ -1007,6 +1039,8 @@ final class Tracker: ObservableObject {
     accessoryMonitor?.stop()
     accessoryMonitor = nil
     tickTimer?.invalidate()
+    updateTimer?.invalidate()
+    updateTimer = nil
     generation += 1
     sensor?.stop()
     if raw != nil { finishRecording() }

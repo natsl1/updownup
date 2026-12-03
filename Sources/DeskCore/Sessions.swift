@@ -34,6 +34,14 @@ package struct Preferences: Codable {
   package var finishedSetup: Bool?
   package var pauseIdle = true, notifications = true
   package var sensitivity = 1.0
+  /// Stored as text so a frequency added by a later version doesn't make older settings unreadable.
+  private var updateCheck: String?
+  package var updateFrequency: UpdateFrequency {
+    get { updateCheck.flatMap(UpdateFrequency.init(rawValue:)) ?? .weekly }
+    set { updateCheck = newValue.rawValue }
+  }
+  package var lastUpdateCheck: Date?
+  package var skippedVersion: String?
   package init() {}
 
   package func withinControlRanges() -> Self {

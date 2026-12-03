@@ -42,6 +42,12 @@ ActivityMonitor uses aggregate Core Graphics seconds-since-input. The app observ
 
 ReminderEngine calculates due time in counted seconds. Continued activity after a reminder produces another prompt after ten counted minutes unless the position changes. updownup shows a quiet cue in the menu bar and offers snooze in the widget. SessionStore uses atomic JSON replacement. An advisory file lock prevents simultaneous GUI writers to the same directory. A damaged data file pauses history/settings writes and surfaces the read error. A hardware interruption restarts the session timer and retains the last stable desk state. Interruptions add no transitions.
 
+## Updates
+
+`AppUpdater` asks the GitHub API for the latest release of `natsl1/updownup`. The Settings card stores how often (`Preferences.updateFrequency`: every launch, weekly, monthly, every 3 months, yearly or manual only; weekly by default) along with the last successful check and a skipped version. Interval checks run at launch and hourly while the app is open once the interval has passed. A failed automatic check stays quiet and is retried an hour later.
+
+Installing downloads `updownup-<version>.dmg` and its `.sha256` file, checks the digest, mounts the image read-only and checks that the app inside has this app's bundle identifier, the release's version and a valid code signature. It copies the app next to the running one as `.updownup-update.app`, quits, and a small shell script swaps the bundles once the process has exited and opens the new copy. If the swap fails, the old bundle is put back. A copy that can't be replaced in place (translocated, or a read-only folder) points to the release page instead. Releases must therefore keep publishing the DMG with its `.sha256` file under these names.
+
 ## Layout
 
 | Path | Responsibility |

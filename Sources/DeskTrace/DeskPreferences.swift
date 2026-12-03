@@ -1,4 +1,5 @@
 import ServiceManagement
+import DeskCore
 import SwiftUI
 
 /// Version and build from the app bundle, or "Development build" when run outside one.
@@ -87,6 +88,8 @@ struct DeskPreferences: View {
         }.font(.caption).foregroundStyle(Studio.muted)
       }.padding(16).deskPaper()
 
+      UpdateSettings(m: m, updater: m.updater)
+
       VStack(alignment: .leading, spacing: 12) {
         Text("Setup & diagnostics").font(.headline)
         HStack(spacing: 10) {
@@ -124,5 +127,86 @@ struct DeskPreferences: View {
       }
     }.sheet(isPresented: $reportingBug) { BugReportView(tracker: m, motion: m.bugMotion) }
       .sheet(isPresented: $reportingCalibration) { CalibrationReportSheet(m: m, worked: m.detector.profile != nil) }
+  }
+}
+
+/// Settings card: how often to check GitHub, a manual check, and the install button.
+struct UpdateSettings: View {
+  @ObservedObject var m: Tracker
+  @ObservedObject var updater: AppUpdater
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Label("Updates", systemImage: "arrow.down.circle").font(.headline)
+        Spacer()
+        Button("Check now") { m.checkForUpdates() }
+          .buttonStyle(DeskPill()).disabled(updater.busy || updater.currentVersion == nil)
+      }
+      Picker("Check for updates", selection: $m.settings.updateFrequency) {
+        ForEach(UpdateFrequency.allCases) { Text($0.title).tag($0) }
+      }.pickerStyle(.menu).fixedSize()
+      UpdateStatus(m: m, updater: updater)
+    }.frame(maxWidth: .infinity, alignment: .leading).padding(16).deskPaper()
+  }
+}
+
+/// Current update state with its actions. Also shown on Today when an update is waiting.
+struct UpdateStatus: View {
+  @ObservedObject var m: Tracker
+  @ObservedObject var updater: AppUpdater
+  var compact = false
+
+  var body: some View {
+    switch updater.phase {
+    case .available, .downloading, .installing:
+      if let release = updater.release {
+        VStack(alignment: .leading, spacing: 8) {
+          Label("updownup \(release.version) is available", systemImage: "sparkles").font(.callout.weight(.semibold))
+          HStack(spacing: 8) {
+            if updater.phase == .available {
+              Button(release.dmg == nil ? "Download" : "Install and restart") { updater.install() }
+                .buttonStyle(DeskPill(kind: .primary))
+              Button("What's new") { NSWorkspace.shared.open(release.page) }.buttonStyle(DeskPill())
+              if !compact { Button("Skip this version") { m.skipUpdate() }.buttonStyle(DeskPill(kind: .quiet)) }
+            } else {
+              ProgressView().controlSize(.small)
+              Text(updater.phase == .downloading ? "Downloading and checking the update…" : "Restarting…")
+                .font(.callout).foregroundStyle(Studio.muted)
+            }
+          }
+          if !compact && updater.phase == .available {
+            Text("Calibration, settings and history stay as they are.").font(.caption).foregroundStyle(Studio.muted)
+          }
+        }
+      }
+    case .checking:
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small)
+        Text("Checking GitHub…").font(.callout).foregroundStyle(Studio.muted)
+      }
+    case .failed(let message):
+      if !compact || updater.release != nil {
+        VStack(alignment: .leading, spacing: 8) {
+          Label(message, systemImage: "exclamationmark.triangle").font(.callout).fixedSize(horizontal: false, vertical: true)
+          if let release = updater.release {
+            HStack(spacing: 8) {
+              Button("Try again") { updater.install() }.buttonStyle(DeskPill())
+              Button("Open release page") { NSWorkspace.shared.open(release.page) }.buttonStyle(DeskPill())
+            }
+          }
+        }
+      }
+    case .upToDate, .idle:
+      if !compact { Text(idleText).font(.callout).foregroundStyle(Studio.muted) }
+    }
+  }
+
+  private var idleText: String {
+    guard updater.currentVersion != nil else { return "Updates are checked only in the installed app." }
+    let checked = m.settings.lastUpdateCheck.map {
+      "Last checked " + $0.formatted(.relative(presentation: .named)) + "."
+    } ?? "Not checked yet."
+    return updater.phase == .upToDate ? "You're up to date. " + checked : checked
   }
 }
